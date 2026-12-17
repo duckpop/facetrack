@@ -1,0 +1,269 @@
+// esp32_face_aim.ino
+//
+// Seeed Grove Vision AI V2 (Himax WiseEye2, runs the detector) + XIAO ESP32S3
+// (reads results over I2C, does the geometry, talks to the flight controller).
+//
+//   Grove Vision AI V2 --I2C 0x62--> XIAO ESP32S3 --UART MAVLink--> flight controller
+//                                          \--USB serial: JSON lines for debugging
+//
+// Libraries (Arduino Library Manager):
+//   * Seeed_Arduino_SSCMA   (Grove Vision AI V2 driver; also pulls ArduinoJson)
+//   * MAVLink               (only if USE_MAVLINK 1; c_library_v2 "common" dialect)
+// Board: "XIAO_ESP32S3" from the esp32 core.  Flash the face/person/pose model
+// to the Grove module first with SenseCraft AI (https://sensecraft.seeed.cc).
+//
+// Serial commands (USB, 115200, newline terminated):
+//   CAL <metres>   stand that far away facing the camera: sets focal length from your face width
+//   MODE STICKY | MODE GROUP
+//   INFO
+
+#include <Seeed_Arduino_SSCMA.h>
+#include <Wire.h>
+
+#include "aimcore.h"
+#include "config.h"
+
+#if USE_MAVLINK
+#include <MAVLink.h>
+HardwareSerial FC(1);
+#endif
+
+using namespace aimcore;
+
+SSCMA AI;
+Camera cam;
+DistanceConfig dcfg;
+StickyTracker tracker;
+AimController ctl;
+bool group_mode = false;
+static const int MAX_TARGETS = 10;
+Target cands[MAX_TARGETS];
+
+static Camera makeCamera() {
+#if CAM_USE_CALIB
+  Camera c{};
+  c.width = MODEL_W; c.height = MODEL_H; c.fx = CALIB_FX; c.fy = CALIB_FY; c.cx = CALIB_CX; c.cy = CALIB_CY;
+  return c;
+#else
+  Camera full = (CAM_FOCAL_MM > 0 && CAM_SENSOR_W_MM > 0)
+                    ? Camera::fromSensor(SENSOR_FRAME_W, SENSOR_FRAME_H, CAM_FOCAL_MM, CAM_SENSOR_W_MM)
+                    : Camera::fromFov(SENSOR_FRAME_W, SENSOR_FRAME_H, CAM_HFOV_DEG, 0, CAM_DFOV_DEG);
+  return full.forModelInput(MODEL_W, MODEL_H);
+#endif
+}
+
+// Convert this frame's SSCMA results into candidate targets.
+static int collectTargets() {
+  int n = 0;
+#if MODEL_KIND == MODEL_POSE
+  for (auto &k : AI.keypoints()) {
+    if (n >= MAX_TARGETS) break;
+    if (k.box.score < MIN_SCORE) continue;
+    Target &t = cands[n];
+    t = Target{};
+    t.has_person = true;
+    t.person = boxFromCenter(k.box.x, k.box.y, k.box.w, k.box.h);
+    t.score = k.box.score / 100.0f;
+    // COCO order: 0 nose, 1 left eye, 2 right eye, 3 left ear, 4 right ear
+    if (k.points.size() >= 3 && k.points[1].score >= 30 && k.points[2].score >= 30) {
+      t.lm.has_eyes = true;
+      t.lm.lx = k.points[1].x; t.lm.ly = k.points[1].y;
+      t.lm.rx = k.points[2].x; t.lm.ry = k.points[2].y;
+      float ex = (t.lm.lx + t.lm.rx) / 2, ey = (t.lm.ly + t.lm.ry) / 2;
+      float ipd = hypotf(t.lm.lx - t.lm.rx, t.lm.ly - t.lm.ry);
+      float w = fmaxf(ipd * 2.4f, 4.0f);
+      t.face = boxFromCenter(ex, ey + 0.1f * w, w, w * 1.25f);
+      t.face_is_guess = true;  // box built from landmarks: use ipd, not box size
+    } else {
+      t.face = faceFromPerson(t.person);
+      t.face_is_guess = true;
+    }
+    n++;
+  }
+#else
+  for (auto &b : AI.boxes()) {
+    if (n >= MAX_TARGETS) break;
+    if (b.score < MIN_SCORE) continue;
+    Target &t = cands[n];
+    t = Target{};
+    Box box = boxFromCenter(b.x, b.y, b.w, b.h);  // SSCMA boxes are centre-based
+    t.score = b.score / 100.0f;
+#if MODEL_KIND == MODEL_FACE
+    t.face = box;
+#else
+    if (b.target != PERSON_TARGET_ID) continue;
+    t.has_person = true;
+    t.person = box;
+    t.face = faceFromPerson(box);
+    t.face_is_guess = true;
+#endif
+    n++;
+  }
+#endif
+  return n;
+}
+
+#if USE_MAVLINK
+static void mavSend(mavlink_message_t &msg) {
+  uint8_t buf[MAVLINK_MAX_PACKET_LEN];
+  uint16_t len = mavlink_msg_to_send_buffer(buf, &msg);
+  FC.write(buf, len);
+}
+
+static void mavHeartbeat() {
+  mavlink_message_t msg;
+  mavlink_msg_heartbeat_pack(MAV_SYSID, MAV_COMPID_SELF, &msg, MAV_TYPE_ONBOARD_CONTROLLER,
+                             MAV_AUTOPILOT_INVALID, 0, 0, MAV_STATE_ACTIVE);
+  mavSend(msg);
+}
+
+// Body-frame velocity + yaw-rate command.  ArduPilot obeys it in GUIDED mode
+// only, and stops by itself if commands stop arriving for ~3 s.
+static void mavCommand(const Command &c) {
+  float vx = c.valid ? c.forward_mps : 0, vz = 0, yaw_rate = c.valid ? c.yaw_rate_dps * DEG2RAD : 0;
+#if PITCH_MODE == 1
+  if (c.valid) {
+    float climb = c.pitch_rate_dps / KP_PITCH * CLIMB_PER_DEG;  // back to degrees of error
+    climb = fmaxf(-MAX_CLIMB_MPS, fminf(MAX_CLIMB_MPS, climb));
+    vz = -climb;  // NED: +z is down
+  }
+#endif
+  const uint16_t TYPE_MASK_VEL_YAWRATE = 0x05C7;  // 1479: use vx,vy,vz + yaw_rate
+  mavlink_message_t msg;
+  mavlink_msg_set_position_target_local_ned_pack(
+      MAV_SYSID, MAV_COMPID_SELF, &msg, millis(), MAV_SYSID, 1, MAV_FRAME_BODY_OFFSET_NED,
+      TYPE_MASK_VEL_YAWRATE, 0, 0, 0, vx, 0, vz, 0, 0, 0, 0, yaw_rate);
+  mavSend(msg);
+#if PITCH_MODE == 0
+  mavlink_msg_gimbal_manager_set_pitchyaw_pack(
+      MAV_SYSID, MAV_COMPID_SELF, &msg, MAV_SYSID, 1, 0, 0, NAN, NAN,
+      c.valid ? c.pitch_rate_dps * DEG2RAD : 0, NAN);
+  mavSend(msg);
+#endif
+}
+#endif
+
+static void handleSerialCommands(float last_face_w_px) {
+  static String line;
+  while (Serial.available()) {
+    char ch = Serial.read();
+    if (ch != '\n') { line += ch; continue; }
+    line.trim();
+    if (line.startsWith("CAL ")) {
+      float d = line.substring(4).toFloat();
+      if (d > 0 && last_face_w_px > 4) {
+        float f = last_face_w_px * d / dcfg.face_width_m;
+        cam.fx = cam.fy = f;
+        Serial.printf("{\"cal\":{\"fx\":%.2f,\"hfov_deg\":%.2f}}\n", f, cam.hfovDeg());
+      } else {
+        Serial.println("{\"error\":\"CAL needs a distance and a visible face\"}");
+      }
+    } else if (line == "MODE GROUP") {
+      group_mode = true;
+    } else if (line == "MODE STICKY") {
+      group_mode = false;
+    } else if (line == "INFO") {
+      Serial.printf("{\"cam\":{\"w\":%.0f,\"h\":%.0f,\"fx\":%.2f,\"fy\":%.2f,\"cx\":%.2f,\"cy\":%.2f,"
+                    "\"hfov\":%.2f,\"vfov\":%.2f}}\n",
+                    cam.width, cam.height, cam.fx, cam.fy, cam.cx, cam.cy, cam.hfovDeg(), cam.vfovDeg());
+    }
+    line = "";
+  }
+}
+
+static void printJsonNum(const char *key, float v, bool comma = true) {
+  if (isnan(v)) Serial.printf("\"%s\":null", key); else Serial.printf("\"%s\":%.3f", key, v);
+  if (comma) Serial.print(',');
+}
+
+void setup() {
+  Serial.begin(115200);
+  AI.begin();  // I2C, address 0x62
+#if USE_MAVLINK
+  FC.begin(FC_BAUD, SERIAL_8N1, FC_RX_PIN, FC_TX_PIN);
+#endif
+  cam = makeCamera();
+  dcfg.face_width_m = FACE_WIDTH_M; dcfg.face_height_m = FACE_HEIGHT_M;
+  dcfg.ipd_m = IPD_M; dcfg.person_height_m = PERSON_HEIGHT_M;
+  ctl.cfg.kp_yaw = KP_YAW; ctl.cfg.kp_pitch = KP_PITCH; ctl.cfg.deadband_deg = DEADBAND_DEG;
+  ctl.cfg.max_yaw_rate_dps = MAX_YAW_RATE_DPS; ctl.cfg.max_pitch_rate_dps = MAX_PITCH_RATE_DPS;
+  ctl.cfg.hold_distance_m = HOLD_DISTANCE_M; ctl.cfg.max_speed_mps = MAX_SPEED_MPS;
+  Serial.printf("{\"boot\":{\"model\":%d,\"w\":%d,\"h\":%d,\"fx\":%.2f,\"hfov\":%.2f}}\n",
+                MODEL_KIND, MODEL_W, MODEL_H, cam.fx, cam.hfovDeg());
+}
+
+void loop() {
+  static uint32_t last_hb = 0;
+  static float last_face_w = 0;
+  uint32_t now = millis();
+#if USE_MAVLINK
+  static bool hb_sent = false;
+  if (!hb_sent || now - last_hb >= 1000) { mavHeartbeat(); last_hb = now; hb_sent = true; }
+#endif
+
+  if (AI.invoke(1, false, false) != CMD_OK) {  // one inference, results only
+    handleSerialCommands(last_face_w);
+    return;
+  }
+  int n = collectTargets();
+
+  const Aim *aim_ptr = nullptr;
+  Aim aim{};
+  Distances dist{};
+  float target_dist = NAN;
+  int chosen = -1;
+
+  if (n > 0 && group_mode) {
+    float sx = 0, sy = 0, sd = 0; int nd = 0;
+    for (int i = 0; i < n; i++) {
+      const Target &t = cands[i];
+      sx += t.face.x + t.face.w / 2; sy += t.face.y + t.face.h / 2;
+      Distances d = estimateDistances(cam, &t.face, t.face_is_guess, t.lm, t.has_person ? &t.person : nullptr, dcfg);
+      if (!isnan(d.fused)) { sd += d.fused; nd++; }
+    }
+    aim = aimAt(cam, sx / n, sy / n);
+    aim_ptr = &aim;
+    target_dist = nd ? sd / nd : NAN;
+  } else {
+    chosen = tracker.update(cands, n);
+    if (chosen >= 0) {
+      const Target &t = cands[chosen];
+      const Box &b = tracker.box();  // smoothed
+      aim = aimAt(cam, b.x + b.w / 2, b.y + b.h / 2);
+      aim_ptr = &aim;
+      dist = estimateDistances(cam, &t.face, t.face_is_guess, t.lm, t.has_person ? &t.person : nullptr, dcfg);
+      target_dist = tracker.smoothDistance(dist.fused);
+      if (!t.face_is_guess) last_face_w = t.face.w;
+    }
+  }
+
+  Command cmd = ctl.update(aim_ptr, target_dist, now / 1000.0f);
+#if USE_MAVLINK
+  mavCommand(cmd);
+#endif
+
+  // One JSON line per frame (same field names as the Python app).
+  Serial.printf("{\"t\":%.3f,\"n\":%d,\"target\":\"%s\",", now / 1000.0f, n,
+                aim_ptr ? (group_mode ? "group" : "face") : "none");
+  if (aim_ptr) {
+    printJsonNum("yaw_deg", aim.yaw_deg); printJsonNum("pitch_deg", aim.pitch_deg);
+    Serial.printf("\"offset_px\":[%.1f,%.1f],", aim.dx, aim.dy);
+  }
+  printJsonNum("distance_m", target_dist);
+  if (chosen >= 0) {
+    Serial.print("\"distances\":{");
+    bool first = true;
+    for (int k = 0; k < 2; k++) {
+      int i = dist.best[k];
+      if (i < 0) continue;
+      Serial.printf("%s\"%s\":%.3f", first ? "" : ",", METHOD_NAMES[i], dist.d[i]);
+      first = false;
+    }
+    Serial.print("},");
+  }
+  Serial.printf("\"cmd\":{\"valid\":%s,\"yaw_rate_dps\":%.2f,\"pitch_rate_dps\":%.2f,\"forward_mps\":%.2f},",
+                cmd.valid ? "true" : "false", cmd.yaw_rate_dps, cmd.pitch_rate_dps, cmd.forward_mps);
+  Serial.printf("\"perf_ms\":[%d,%d,%d]}\n", AI.perf().prepocess, AI.perf().inference, AI.perf().postprocess);
+
+  handleSerialCommands(last_face_w);
+}

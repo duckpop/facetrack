@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "facetrack"
+version = "0.1.0"
+description = "Camera-agnostic face detection, distance estimation and aim angles for drones (laptop, Grove Vision AI V2 + ESP32, ROS 2)"
+readme = "README.md"
+requires-python = ">=3.8"
+dependencies = []   # the core is pure Python
+
+[project.optional-dependencies]
+laptop = ["opencv-python>=4.8,<5", "numpy"]   # OpenCV 5 dropped the Haar + HOG detectors used as fallbacks
+grove = ["pyserial>=3.5"]
+dev = ["pytest", "opencv-python-headless>=4.8,<5", "numpy"]
+
+[project.scripts]
+facetrack-webcam = "facetrack.cli.webcam:main"
+facetrack-calibrate = "facetrack.cli.calibrate:main"
+facetrack-grove = "facetrack.cli.grove_usb:main"
+facetrack-download-models = "facetrack.cli.download_models:main"
+
+[tool.setuptools.packages.find]
+include = ["facetrack*"]

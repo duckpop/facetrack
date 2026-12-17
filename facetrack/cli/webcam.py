@@ -1,0 +1,140 @@
+"""Laptop test app: webcam (or video/image) -> boxes, distances, aim angles.
+
+    python -m facetrack.cli.webcam                      # default webcam, generic FOV
+    python -m facetrack.cli.webcam --dfov 78 --persons  # your lens's FOV + body detector
+    python -m facetrack.cli.webcam --calib cam.json --json
+    python -m facetrack.cli.webcam --known-distance 1.0 # stand 1 m away, press K to self-calibrate
+
+Keys:  q quit | g cycle target mode | k calibrate focal length from your face at
+--known-distance | s save the current camera model to camera.json | 1-9 lock a track id
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+import time
+
+import cv2
+
+from ..camera import CameraModel
+from ..control import AimController
+from ..detectors import make_detector
+from ..draw import draw
+from ..pipeline import TARGET_MODES, FaceTrackPipeline
+from .common import (add_camera_args, add_pipeline_args, camera_from_args,
+                     control_config_from_args, pipeline_config_from_args, result_json)
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--source", default="0", help="camera index, video file, stream URL, or image file")
+    ap.add_argument("--width", type=int, default=1280, help="requested capture width")
+    ap.add_argument("--height", type=int, default=720, help="requested capture height")
+    ap.add_argument("--detector", default="auto", choices=["auto", "yunet", "haar"])
+    ap.add_argument("--yunet-model", help="path to face_detection_yunet_2023mar.onnx")
+    ap.add_argument("--persons", action="store_true", help="also run the HOG person detector (body-height distance)")
+    ap.add_argument("--json", action="store_true", help="print one JSON line per frame to stdout")
+    ap.add_argument("--headless", action="store_true", help="no window")
+    ap.add_argument("--known-distance", type=float, help="metres, for the K self-calibration key")
+    ap.add_argument("--max-frames", type=int, default=0)
+    ap.add_argument("--save", help="write the annotated frame(s) here (image path, or video .mp4/.avi)")
+    add_camera_args(ap)
+    add_pipeline_args(ap)
+    a = ap.parse_args(argv)
+
+    is_image = a.source.lower().endswith((".jpg", ".jpeg", ".png", ".bmp"))
+    cap = None
+    if is_image:
+        frame0 = cv2.imread(a.source)
+        if frame0 is None:
+            print(f"cannot read {a.source}", file=sys.stderr)
+            return 1
+        h, w = frame0.shape[:2]
+    else:
+        src = int(a.source) if a.source.isdigit() else a.source
+        cap = cv2.VideoCapture(src)
+        if not cap.isOpened():
+            print(f"cannot open {a.source}", file=sys.stderr)
+            return 1
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, a.width)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, a.height)
+        ok, frame0 = cap.read()
+        if not ok:
+            print("camera returned no frames", file=sys.stderr)
+            return 1
+        h, w = frame0.shape[:2]  # what the camera actually gives, not what we asked for
+
+    cam = camera_from_args(a, w, h)
+    print(f"[facetrack] camera {cam.name or '?'}: {w}x{h}, fx={cam.fx:.1f} fy={cam.fy:.1f}, "
+          f"HFOV {cam.hfov_deg:.1f}°, VFOV {cam.vfov_deg:.1f}°", file=sys.stderr)
+    detect = make_detector(a.detector, a.persons, a.yunet_model)
+    pipe = FaceTrackPipeline(cam, pipeline_config_from_args(a))
+    aspect = getattr(detect, "face_box_aspect", None)
+    if aspect:  # face box height differs per detector
+        pipe.cfg.distance.face_height_m = pipe.cfg.distance.face_width_m * aspect
+    if is_image:
+        pipe.cfg.tracker.min_hits = 1
+    ctl = AimController(control_config_from_args(a))
+
+    n, t0, frame, writer = 0, time.time(), frame0, None
+    while True:
+        now = time.time() - t0
+        res = pipe.process(detect(frame), now)
+        cmd = ctl.update(res.target, res.target_distance_m, now)
+        if a.json:
+            print(result_json(res, cmd), flush=True)
+        if a.save or not a.headless:
+            vis = draw(frame.copy(), res, pipe.camera, cmd)
+            cv2.putText(vis, f"mode {pipe.cfg.target_mode} | HFOV {pipe.camera.hfov_deg:.0f}", (8, 18),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1, cv2.LINE_AA)
+            if a.save:
+                if a.save.lower().endswith((".mp4", ".avi")):
+                    if writer is None:
+                        fourcc = cv2.VideoWriter_fourcc(*("mp4v" if a.save.lower().endswith(".mp4") else "MJPG"))
+                        writer = cv2.VideoWriter(a.save, fourcc, 30, (w, h))
+                    writer.write(vis)
+                else:
+                    cv2.imwrite(a.save, vis)
+        if not a.headless:
+            cv2.imshow("facetrack", vis)
+            key = cv2.waitKey(0 if is_image else 1) & 0xFF
+            if key == ord("q") or key == 27:
+                break
+            if key == ord("g"):
+                i = TARGET_MODES.index(pipe.cfg.target_mode)
+                pipe.cfg.target_mode = TARGET_MODES[(i + 1) % len(TARGET_MODES)]
+            if key == ord("s"):
+                cam.save_json("camera.json")
+                print("[facetrack] saved camera.json", file=sys.stderr)
+            if ord("1") <= key <= ord("9"):
+                pipe.cfg.target_mode = "sticky"
+                pipe.lock(key - ord("0"))
+            if key == ord("k"):
+                faces = [f for f in res.faces if not f.derived_from_person]
+                if not a.known_distance or not faces:
+                    print("[facetrack] K needs --known-distance and a visible face", file=sys.stderr)
+                else:
+                    f = max(faces, key=lambda f: f.bbox.area)
+                    cam = CameraModel.from_known_face(w, h, f.bbox.w, a.known_distance,
+                                                      pipe.cfg.distance.face_width_m)
+                    pipe.set_camera(cam)
+                    print(f"[facetrack] self-calibrated: fx=fy={cam.fx:.1f}px, HFOV {cam.hfov_deg:.1f}°"
+                          " (press S to save)", file=sys.stderr)
+        n += 1
+        if is_image or (a.max_frames and n >= a.max_frames):
+            break
+        ok, frame = cap.read()
+        if not ok:
+            break
+    if cap is not None:
+        cap.release()
+    if writer is not None:
+        writer.release()
+    if not a.headless:
+        cv2.destroyAllWindows()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

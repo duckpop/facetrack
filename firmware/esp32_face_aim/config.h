@@ -1,0 +1,76 @@
+// config.h - edit this for your camera, model and drone.
+#pragma once
+
+// ---------------------------------------------------------------- camera
+// The Grove Vision AI V2 reports boxes in pixels of the *model input* image
+// (e.g. 192x192 or 240x240), not the sensor's native resolution.  Describe
+// the optics of the full sensor frame, and the firmware derives the
+// intrinsics of the centre-cropped model input (see Camera::forModelInput).
+//
+// Best: calibrate.  Run `facetrack-grove --image --save-frames frames/` on a
+// laptop, then `facetrack-calibrate --images "frames/*.jpg" ...` and copy
+// fx/fy/cx/cy (they are already in model-input pixels) into CAM_USE_CALIB.
+#define MODEL_W 192            // model input width  (check the model card on SenseCraft)
+#define MODEL_H 192            // model input height
+#define SENSOR_FRAME_W 640     // frame the module captures before cropping/resizing
+#define SENSOR_FRAME_H 480
+#define CAM_DFOV_DEG 62.0f     // OV5647-62 kit camera; set 0 if you give HFOV instead
+#define CAM_HFOV_DEG 0.0f
+// Alternatively lens + sensor (mm).  Leave 0 to use FOV.
+#define CAM_FOCAL_MM 0.0f
+#define CAM_SENSOR_W_MM 0.0f
+
+#define CAM_USE_CALIB 0        // 1 = use the calibrated numbers below instead
+#define CALIB_FX 0.0f
+#define CALIB_FY 0.0f
+#define CALIB_CX 0.0f
+#define CALIB_CY 0.0f
+
+// ----------------------------------------------------------------- model
+// What the deployed SSCMA model outputs:
+//   MODEL_FACE   single-class face detector   -> face_width + face_height distances
+//   MODEL_PERSON person detector               -> head position guessed, body_height distance
+//   MODEL_POSE   YOLOv8-pose (COCO keypoints)  -> face from eyes/nose, ipd + body_height distances
+#define MODEL_FACE 0
+#define MODEL_PERSON 1
+#define MODEL_POSE 2
+#ifndef MODEL_KIND
+#define MODEL_KIND MODEL_FACE
+#endif
+#define PERSON_TARGET_ID 0     // class id of "person" for multi-class models
+#define MIN_SCORE 50           // 0-100
+
+// --------------------------------------------------------------- distance
+#define FACE_WIDTH_M 0.150f
+#define FACE_HEIGHT_M 0.200f
+#define IPD_M 0.063f
+#define PERSON_HEIGHT_M 1.70f
+
+// -------------------------------------------------------------- control
+#define KP_YAW 1.5f
+#define KP_PITCH 1.5f
+#define DEADBAND_DEG 2.0f
+#define MAX_YAW_RATE_DPS 30.0f
+#define MAX_PITCH_RATE_DPS 20.0f
+#define HOLD_DISTANCE_M NAN    // e.g. 3.0f to keep 3 m away; NAN = yaw/pitch only
+#define MAX_SPEED_MPS 0.5f
+
+// ---------------------------------------------------------------- output
+// Text output on USB serial is always on (one JSON line per frame).
+// MAVLink to the flight controller is OFF by default.  Test on the bench with
+// props removed, then in SITL / a tethered or very open area.
+#ifndef USE_MAVLINK
+#define USE_MAVLINK 0
+#endif
+#define FC_BAUD 57600
+#define FC_RX_PIN 44           // XIAO ESP32S3 D7
+#define FC_TX_PIN 43           // XIAO ESP32S3 D6
+#define MAV_SYSID 1            // flight controller system id
+#define MAV_COMPID_SELF 191    // MAV_COMP_ID_ONBOARD_COMPUTER
+// PITCH_MODE: 0 = send pitch rate to a MAVLink gimbal; 1 = fixed camera,
+// turn pitch error into climb/descend; 2 = ignore pitch.
+#ifndef PITCH_MODE
+#define PITCH_MODE 0
+#endif
+#define CLIMB_PER_DEG 0.03f    // m/s per degree of pitch error (PITCH_MODE 1)
+#define MAX_CLIMB_MPS 0.5f

@@ -1,0 +1,60 @@
+"""Overlay drawing for the laptop app (OpenCV)."""
+
+from __future__ import annotations
+
+import cv2
+
+from .types import FrameResult
+
+
+def _a(text):
+    # OpenCV's Hershey fonts are ASCII only
+    return text.replace("°", " deg")
+
+
+def _i(p):
+    return int(round(p[0])), int(round(p[1]))
+
+
+def draw(img, res: FrameResult, cam=None, command=None):
+    h, w = img.shape[:2]
+    cx, cy = (cam.cx, cam.cy) if cam is not None else (w / 2, h / 2)
+    c = _i((cx, cy))
+    cv2.drawMarker(img, c, (255, 255, 255), cv2.MARKER_CROSS, 24, 1)
+    for f in res.faces:
+        b = f.bbox
+        color = (0, 200, 255) if f.derived_from_person else (0, 255, 0)
+        if res.target_kind == f"face:{f.track_id}":
+            color = (0, 0, 255)
+        cv2.rectangle(img, _i((b.x, b.y)), _i((b.x2, b.y2)), color, 2)
+        if f.person_bbox is not None:
+            p = f.person_bbox
+            cv2.rectangle(img, _i((p.x, p.y)), _i((p.x2, p.y2)), (160, 160, 160), 1)
+        for pt in f.landmarks.values():
+            cv2.circle(img, _i(pt), 2, (255, 255, 0), -1)
+        cv2.circle(img, _i(f.aim.center_px), 4, color, -1)
+        lines = [_a(f"#{f.track_id} {f.aim.direction}")]
+        for e in f.distances:
+            lines.append(f"{e.method}: {e.distance_m:.2f} m")
+        if f.distance_m is not None:
+            lines.append(f"fused: {f.distance_m:.2f} m")
+        y = int(b.y) - 6 - 16 * (len(lines) - 1)
+        for ln in lines:
+            cv2.putText(img, ln, (int(b.x), max(14, y)), cv2.FONT_HERSHEY_SIMPLEX, 0.45, color, 1, cv2.LINE_AA)
+            y += 16
+    if res.group is not None and res.group.count > 1:
+        g = res.group
+        cv2.rectangle(img, _i((g.bbox.x, g.bbox.y)), _i((g.bbox.x2, g.bbox.y2)), (255, 0, 255), 1)
+        cv2.drawMarker(img, _i(g.aim.center_px), (255, 0, 255), cv2.MARKER_DIAMOND, 14, 2)
+    if res.target is not None:
+        cv2.arrowedLine(img, c, _i(res.target.center_px), (0, 0, 255), 2, tipLength=0.08)
+        t = res.target
+        txt = f"target {res.target_kind}: yaw {t.yaw_deg:+.1f} pitch {t.pitch_deg:+.1f}"
+        if res.target_distance_m is not None:
+            txt += f"  dist {res.target_distance_m:.2f} m"
+        cv2.putText(img, txt, (8, h - 30), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 0, 255), 2, cv2.LINE_AA)
+    if command is not None and command.valid:
+        cv2.putText(img, f"cmd yaw_rate {command.yaw_rate_dps:+.1f} dps  pitch_rate {command.pitch_rate_dps:+.1f} dps"
+                    f"  fwd {command.forward_mps:+.2f} m/s", (8, h - 10),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1, cv2.LINE_AA)
+    return img
