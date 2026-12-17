@@ -8,9 +8,8 @@
 
 Modes (--mode, or press G):  follow | tripod | group   (see README "Flight modes")
 
-Keys:  q quit | g next mode | r follow: forget the person, lock onto the next one |
-k calibrate focal length from your face at --known-distance |
-s save the current camera model to camera.json | 1-9 lock a track id
+Keys:  1 follow | 2 tripod | 3 group | g next mode | r follow: forget the person, lock onto the next one |
+q quit | k calibrate focal length from your face at --known-distance | s save the camera model to camera.json
 """
 
 from __future__ import annotations
@@ -24,7 +23,7 @@ import cv2
 from ..camera import CameraModel
 from ..control import AimController
 from ..detectors import make_detector
-from ..draw import draw
+from ..draw import MODE_KEYS, draw, draw_mode_bar
 from ..appearance import add_signatures
 from ..pipeline import MODES, FaceTrackPipeline, mode_gestures
 from .common import (Outputs, add_camera_args, add_output_args, current_pose, make_flight_link, add_pipeline_args, camera_from_args,
@@ -118,6 +117,7 @@ def main(argv=None) -> int:
             gest = GestureEngine(hands, a.photo_dir)
 
     n, t0, frame, writer = 0, time.time(), frame0, None
+    switched_at = 0.0
     outs = Outputs(a)
     link = make_flight_link(a)
     while True:
@@ -138,8 +138,7 @@ def main(argv=None) -> int:
             vis = draw(frame.copy(), res, pipe.camera, cmd)
             if gest is not None:
                 gest.overlay(vis, gres, now)
-            cv2.putText(vis, f"mode {pipe.cfg.mode} (G) | HFOV {pipe.camera.hfov_deg:.0f}", (8, 18),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1, cv2.LINE_AA)
+            draw_mode_bar(vis, pipe.cfg.mode, time.time() - switched_at)
             if a.save:
                 if a.save.lower().endswith((".mp4", ".avi")):
                     if writer is None:
@@ -153,8 +152,13 @@ def main(argv=None) -> int:
             key = cv2.waitKey(0 if is_image else 1) & 0xFF
             if key == ord("q") or key == 27:
                 break
+            new_mode = MODE_KEYS.get(key)
             if key == ord("g"):
-                pipe.set_mode(MODES[(MODES.index(pipe.cfg.mode) + 1) % len(MODES)])
+                new_mode = MODES[(MODES.index(pipe.cfg.mode) + 1) % len(MODES)]
+            if new_mode and new_mode != pipe.cfg.mode:
+                pipe.set_mode(new_mode)
+                ctl.reset()
+                switched_at = time.time()
                 print(f"[facetrack] mode: {pipe.cfg.mode}", file=sys.stderr)
             if key == ord("r"):
                 pipe.reset_lock()
@@ -162,8 +166,6 @@ def main(argv=None) -> int:
             if key == ord("s"):
                 cam.save_json("camera.json")
                 print("[facetrack] saved camera.json", file=sys.stderr)
-            if ord("1") <= key <= ord("9"):
-                pipe.lock(key - ord("0"))
             if key == ord("k"):
                 faces = [f for f in res.faces if not f.derived_from_person]
                 if not a.known_distance or not faces:

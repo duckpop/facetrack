@@ -65,7 +65,7 @@ def draw(img, res: FrameResult, cam=None, command=None):
                     (0, 255, 255), 2, cv2.LINE_AA)
     if res.target_kind == "lost":
         side = "right" if res.search_dir > 0 else "left"
-        cv2.putText(img, f"LOST - searching {side}", (w // 2 - 120, 60), cv2.FONT_HERSHEY_SIMPLEX, 0.9,
+        cv2.putText(img, f"LOST - searching {side}", (w // 2 - 120, 75), cv2.FONT_HERSHEY_SIMPLEX, 0.9,
                     (0, 0, 255), 2, cv2.LINE_AA)
     if res.target is not None:
         cv2.arrowedLine(img, c, _i(res.target.center_px), (0, 0, 255), 2, tipLength=0.08)
@@ -101,13 +101,53 @@ def draw_gestures(img, g, flash: float = 0.0, photo_text: str = ""):
                         0.6, col, 2, cv2.LINE_AA)
     if 0 < g.palm_progress < 1:
         h, w = img.shape[:2]
-        cv2.rectangle(img, (w // 2 - 100, 40), (w // 2 - 100 + int(200 * g.palm_progress), 52), (255, 200, 0), -1)
-        cv2.putText(img, "hold for photo", (w // 2 - 80, 34), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 200, 0), 2,
+        cv2.rectangle(img, (w // 2 - 100, 70), (w // 2 - 100 + int(200 * g.palm_progress), 82), (255, 200, 0), -1)
+        cv2.putText(img, "hold for photo", (w // 2 - 80, 64), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 200, 0), 2,
                     cv2.LINE_AA)
     if flash > 0:
         white = img.copy()
         white[:] = 255
         cv2.addWeighted(white, min(0.8, flash), img, 1 - min(0.8, flash), 0, dst=img)
     if photo_text:
-        cv2.putText(img, photo_text, (10, 80), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2, cv2.LINE_AA)
+        cv2.putText(img, photo_text, (10, 110), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2, cv2.LINE_AA)
+    return img
+
+
+# Keys 1/2/3 switch the flight mode in the laptop app and the ROS 2 window.
+MODE_KEYS = {ord("1"): "follow", ord("2"): "tripod", ord("3"): "group"}
+MODE_COLORS = {"follow": (60, 180, 255), "tripod": (80, 220, 80), "group": (255, 80, 255)}   # BGR
+MODE_HINTS = {"follow": "locks onto one person, follows slowly",
+              "tripod": "one person, turn + up/down, finger + palm photo",
+              "group": "fits everyone, turn + up/down, palm photo"}
+
+
+def draw_mode_bar(img, mode: str, since_switch: float = 99.0, extra: str = ""):
+    """Clean mode bar for demos: the three modes with their keys, the active one filled.
+    since_switch: seconds since the mode changed (shows a big banner for ~1 s)."""
+    h, w = img.shape[:2]
+    bar = img[0:40].copy()
+    bar[:] = (30, 30, 30)
+    cv2.addWeighted(bar, 0.75, img[0:40], 0.25, 0, dst=img[0:40])
+    x = 8
+    for key, name in (("1", "follow"), ("2", "tripod"), ("3", "group")):
+        label = f"{key}  {name.upper()}"
+        (tw, _), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.6, 2)
+        col = MODE_COLORS[name]
+        if name == mode:
+            cv2.rectangle(img, (x, 6), (x + tw + 20, 34), col, -1)
+            cv2.putText(img, label, (x + 10, 27), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (20, 20, 20), 2, cv2.LINE_AA)
+        else:
+            cv2.rectangle(img, (x, 6), (x + tw + 20, 34), col, 1)
+            cv2.putText(img, label, (x + 10, 27), cv2.FONT_HERSHEY_SIMPLEX, 0.6, col, 1, cv2.LINE_AA)
+        x += tw + 30
+    hint = MODE_HINTS.get(mode, "") + (f"   {extra}" if extra else "")
+    cv2.putText(img, hint, (x + 6, 26), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (230, 230, 230), 1, cv2.LINE_AA)
+    if since_switch < 1.0:
+        txt = f"{mode.upper()} MODE"
+        scale = 2.0 if w >= 900 else 1.2
+        (tw, th), _ = cv2.getTextSize(txt, cv2.FONT_HERSHEY_SIMPLEX, scale, 4)
+        org = ((w - tw) // 2, (h + th) // 2)
+        cv2.putText(img, txt, org, cv2.FONT_HERSHEY_SIMPLEX, scale, (0, 0, 0), 10, cv2.LINE_AA)
+        cv2.putText(img, txt, org, cv2.FONT_HERSHEY_SIMPLEX, scale, MODE_COLORS.get(mode, (255, 255, 255)), 4,
+                    cv2.LINE_AA)
     return img

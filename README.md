@@ -15,7 +15,7 @@ Finds people's faces in a camera image, puts boxes around them, and returns:
 | `tripod` (default) | one person, whoever is there (keeps the same one while visible) | turns and goes up/down only, never forward/back | **point**: your fingertip counts like a second person, so the camera centres the box around you *and* your finger. A finger with no person = no tracking. **Open palm** held ~0.6 s = photo |
 | `group` | everyone: centres the box around all faces | turns and goes up/down only | **open palm** photo only |
 
-Switch with `--mode follow|tripod|group`, the **G** key in the window, `MODE FOLLOW` on the ESP32's USB serial, or
+Switch instantly with keys **1** (follow), **2** (tripod), **3** (group) in the window (a bar at the top shows the active mode), `--mode follow|tripod|group` at start, `MODE FOLLOW` on the ESP32's USB serial, or
 `ros2 topic pub --once /facetrack/set_mode std_msgs/msg/String "{data: follow}"` in ROS 2. **R** (or `RESET`,
 or `/facetrack/reset_lock`) makes follow mode forget its person and lock onto the next one.
 Follow mode is meant to run on a Raspberry Pi on the drone: see [docs/RASPBERRY_PI.md](docs/RASPBERRY_PI.md).

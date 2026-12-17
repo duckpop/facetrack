@@ -249,10 +249,14 @@ class FaceTrackNode(Node):
         except ValueError as e:
             self.get_logger().error(str(e))
             return
+        if mode == self.cfg.mode:
+            return
         if self.pipe is not None:
             self.pipe.set_mode(mode)
         else:
             self.cfg.mode = mode
+        self.ctl.reset()
+        self._switched_at = time.monotonic()
         self.get_logger().info(f"mode: {mode}")
 
     def reset_lock(self) -> None:
@@ -382,14 +386,17 @@ class FaceTrackNode(Node):
         import cv2
         from facetrack.draw import draw
         vis = draw(img.copy(), res, self.pipe.camera, cmd)
+        from facetrack.draw import MODE_KEYS, draw_mode_bar
+        draw_mode_bar(vis, self.cfg.mode, time.monotonic() - getattr(self, "_switched_at", -99.0),
+                      "R new person  Q close" if show else "")
         if self.gest is not None:
             self.gest.overlay(vis, gres, header.stamp.sec + header.stamp.nanosec * 1e-9)
         if show:
-            cv2.putText(vis, f"mode: {self.cfg.mode}  (G = switch, R = new person, Q = close)", (8, 22),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2, cv2.LINE_AA)
             cv2.imshow("facetrack", vis)
             key = cv2.waitKey(1) & 0xFF
-            if key in (ord("g"), ord("G")):
+            if key in MODE_KEYS:
+                self.set_mode(MODE_KEYS[key])
+            elif key in (ord("g"), ord("G")):
                 from facetrack.pipeline import MODES
                 self.set_mode(MODES[(MODES.index(self.cfg.mode) + 1) % len(MODES)])
             elif key in (ord("r"), ord("R")):
