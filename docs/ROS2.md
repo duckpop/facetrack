@@ -61,7 +61,7 @@ Useful options (add any of them to the line above):
 | `persons:=true` | also detect bodies: adds the body-height cue and lets method 2 see the feet (**much** slower, a few fps) |
 | `detect_width:=480` | run the detector on a smaller copy of the frame (default 640): faster, but finds fewer far-away faces |
 | `cam_height_m:=1.1 cam_tilt_deg:=10` | camera height and tilt, which turns on **method 2** (ground plane) |
-| `mode:=follow` / `mode:=tripod` / `mode:=group` | the flight mode (see the README's "Flight modes"; default tripod). Press **G** in the live window to switch, **R** to make follow mode pick a new person |
+| `mode:=follow` / `mode:=tripod` / `mode:=group` | the flight mode (see the README's "Flight modes"; default tripod). Press **1** / **2** / **3** in the live window to switch instantly (the top bar shows the active mode), **R** to make follow mode pick a new person |
 | `follow_distance_m:=5 follow_speed_mps:=0.3` | follow mode: distance to keep and top speed |
 | `search_yaw_dps:=15` | follow mode: how fast to turn while looking for a lost person (0 = don't turn) |
 | `vertical:=gimbal` | send up/down error to a gimbal (`angular.y`) instead of climbing (`linear.z`, default) |

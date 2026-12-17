@@ -51,7 +51,7 @@ facetrack-download-models          # YuNet face model, ~230 kB (gives eye landma
 facetrack-webcam                   # default webcam, generic 70° diagonal FOV
 ```
 
-Keys: `q` quit · `g` next mode (follow / tripod / group) · `r` follow a new person · `1`–`9` lock onto a track id ·
+Keys: `1` follow · `2` tripod · `3` group · `g` next mode · `r` follow a new person · `q` quit ·
 `k` self-calibrate (see below) · `s` save the camera model to `camera.json`.
 
 Useful flags:
