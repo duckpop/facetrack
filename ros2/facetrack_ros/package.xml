@@ -1,15 +1,19 @@
 <?xml version="1.0"?>
 <package format="3">
   <name>facetrack_ros</name>
-  <version>0.1.0</version>
-  <description>ROS 2 wrapper for the facetrack face finding / aim / distance core</description>
-  <maintainer email="you@example.com">you</maintainer>
+  <version>0.2.0</version>
+  <description>Face detection, distance (body size + ground plane) and aim angles for drones, as ROS 2 nodes</description>
+  <maintainer email="duckpop@users.noreply.github.com">duckpop</maintainer>
   <license>MIT</license>
   <exec_depend>rclpy</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
   <exec_depend>sensor_msgs</exec_depend>
   <exec_depend>geometry_msgs</exec_depend>
   <exec_depend>std_msgs</exec_depend>
-  <exec_depend>cv_bridge</exec_depend>
+  <exec_depend>python3-numpy</exec_depend>
+  <exec_depend>python3-opencv</exec_depend>
+  <exec_depend>python3-serial</exec_depend>
   <export>
     <build_type>ament_python</build_type>
   </export>

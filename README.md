@@ -170,11 +170,13 @@ facetrack-grove --port /dev/ttyACM0 --model face --image     # COMx on Windows
 
 ## ROS 2
 
-`ros2/facetrack_ros` is an `ament_python` package. Intrinsics come from `camera_info`, so any calibrated
-ROS camera works. Install the core into the same Python (`pip install -e .`), then
-`colcon build --packages-select facetrack_ros` and
-`ros2 run facetrack_ros facetrack_node --ros-args -r image:=/camera/image_raw -r camera_info:=/camera/camera_info`.
-Topics are listed in the node's docstring. I haven't built it against a real ROS install yet; see the limitations doc.
+`ros2/facetrack_ros` is a ROS 2 package with a webcam node, the facetrack node (image topic or Grove-over-USB input)
+and a launch file. It has been built and tested on ROS 2 Lyrical / Ubuntu 26.04. **Step-by-step guide: [docs/ROS2.md](docs/ROS2.md).**
+
+```bash
+cd ~/ros2_ws/src && git clone https://github.com/duckpop/facetrack.git && cd .. && colcon build --symlink-install
+source install/setup.bash && ros2 launch facetrack_ros facetrack.launch.py
+```
 
 ## Tests
 

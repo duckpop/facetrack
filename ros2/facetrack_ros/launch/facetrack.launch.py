@@ -1,0 +1,70 @@
+"""Start facetrack in one command.
+
+  ros2 launch facetrack_ros facetrack.launch.py                         # laptop webcam
+  ros2 launch facetrack_ros facetrack.launch.py dfov_deg:=78 persons:=true
+  ros2 launch facetrack_ros facetrack.launch.py input:=grove grove_port:=/dev/ttyACM0
+  ros2 launch facetrack_ros facetrack.launch.py input:=topic image:=/camera/image_raw camera_info:=/camera/camera_info
+  ros2 launch facetrack_ros facetrack.launch.py cam_height_m:=1.1 cam_tilt_deg:=10   # enables method 2
+  ros2 launch facetrack_ros facetrack.launch.py vehicle_pose:=/mavros/local_position/pose mount_tilt_deg:=20
+"""
+
+from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument, OpaqueFunction
+from launch.substitutions import LaunchConfiguration
+from launch_ros.actions import Node
+
+ARGS = {
+    "input": ("webcam", "webcam | grove | topic"),
+    "device": ("0", "webcam index or /dev/videoN or a video file"),
+    "width": ("1280", "requested webcam width"),
+    "height": ("720", "requested webcam height"),
+    "image": ("/camera/image_raw", "image topic for input:=topic"),
+    "camera_info": ("/camera/camera_info", "camera_info topic for input:=topic"),
+    "calib": ("", "calibration JSON/YAML (facetrack-calibrate)"),
+    "hfov_deg": ("0.0", "horizontal FOV (0 = unset)"),
+    "dfov_deg": ("70.0", "diagonal FOV, used if nothing better is given"),
+    "focal_mm": ("0.0", "lens focal length mm (with sensor_w_mm)"),
+    "sensor_w_mm": ("0.0", "sensor width mm"),
+    "detector": ("auto", "auto | yunet | haar"),
+    "persons": ("false", "also detect bodies (body-height cue, feet for method 2)"),
+    "target_mode": ("sticky", "sticky | group | largest | closest"),
+    "cam_height_m": ("0.0", "camera height above ground for method 2 (0 = off unless vehicle_pose)"),
+    "cam_tilt_deg": ("0.0", "camera tilt below horizontal"),
+    "vehicle_pose": ("/mavros/local_position/pose", "PoseStamped with drone height + attitude"),
+    "mount_tilt_deg": ("0.0", "camera angle below the drone's nose"),
+    "grove_port": ("/dev/ttyACM0", "Grove Vision AI V2 serial port"),
+    "grove_model": ("face", "face | person | pose | coco"),
+    "grove_size": ("240x240", "model input size"),
+    "hold_distance_m": ("0.0", "controller distance hold (0 = off)"),
+}
+
+
+def _nodes(context):
+    a = {k: LaunchConfiguration(k).perform(context) for k in ARGS}
+    cam_params = {"calib": a["calib"], "hfov_deg": float(a["hfov_deg"]), "dfov_deg": float(a["dfov_deg"]),
+                  "focal_mm": float(a["focal_mm"]), "sensor_w_mm": float(a["sensor_w_mm"])}
+    mode = a["input"]
+    params = dict(cam_params,
+                  input="grove" if mode == "grove" else "image",
+                  detector=a["detector"], persons=a["persons"].lower() == "true",
+                  target_mode=a["target_mode"], cam_height_m=float(a["cam_height_m"]),
+                  cam_tilt_deg=float(a["cam_tilt_deg"]), mount_tilt_deg=float(a["mount_tilt_deg"]),
+                  grove_port=a["grove_port"], grove_model=a["grove_model"], grove_size=a["grove_size"],
+                  hold_distance_m=float(a["hold_distance_m"]))
+    image, info = a["image"], a["camera_info"]
+    nodes = []
+    if mode == "webcam":
+        image, info = "/camera/image_raw", "/camera/camera_info"
+        nodes.append(Node(package="facetrack_ros", executable="webcam_node", name="webcam", namespace="camera",
+                          output="screen",
+                          parameters=[dict(cam_params, device=a["device"], width=int(a["width"]),
+                                           height=int(a["height"]))]))
+    nodes.append(Node(package="facetrack_ros", executable="facetrack_node", name="facetrack", output="screen",
+                      parameters=[params],
+                      remappings=[("image", image), ("camera_info", info), ("vehicle_pose", a["vehicle_pose"])]))
+    return nodes
+
+
+def generate_launch_description():
+    return LaunchDescription([DeclareLaunchArgument(k, default_value=v, description=d) for k, (v, d) in ARGS.items()]
+                             + [OpaqueFunction(function=_nodes)])

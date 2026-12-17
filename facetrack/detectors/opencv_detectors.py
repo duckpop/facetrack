@@ -63,7 +63,13 @@ class HaarFaceDetector:
         if not hasattr(cv2, "CascadeClassifier"):
             raise RuntimeError("this OpenCV build has no Haar cascades (removed in OpenCV 5): "
                                "pip install 'opencv-python<5' or use the YuNet detector")
-        path = os.path.join(cv2.data.haarcascades, "haarcascade_frontalface_default.xml")
+        name = "haarcascade_frontalface_default.xml"
+        dirs = [getattr(getattr(cv2, "data", None), "haarcascades", ""),   # pip opencv-python
+                "/usr/share/opencv4/haarcascades", "/usr/share/opencv/haarcascades",  # Ubuntu python3-opencv
+                "/usr/local/share/opencv4/haarcascades"]
+        path = next((os.path.join(d, name) for d in dirs if d and os.path.exists(os.path.join(d, name))), None)
+        if path is None:
+            raise RuntimeError("Haar cascade file not found (Ubuntu: sudo apt install opencv-data)")
         self.cc = cv2.CascadeClassifier(path)
         self.min_size = min_size
 
@@ -115,7 +121,7 @@ def make_detector(name: str = "auto", persons: bool = False, yunet_model: Option
     if name in ("auto", "yunet"):
         try:
             face = YuNetFaceDetector(yunet_model)
-        except (FileNotFoundError, AttributeError, cv2.error) as e:
+        except (FileNotFoundError, AttributeError, RuntimeError, cv2.error) as e:
             if name == "yunet":
                 raise
             print(f"[facetrack] YuNet unavailable ({e}); falling back to Haar (no eye landmarks).")

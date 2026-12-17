@@ -1,109 +1,255 @@
-"""ROS 2 node: image + camera_info in, aim / distance / rate command out.
+"""facetrack ROS 2 node: faces -> distance (2 methods) + aim angles + rate command.
 
-Camera intrinsics come straight from ``camera_info`` (K and D), so any ROS
-camera driver that publishes calibration "just works".  Without camera_info,
-the ``hfov_deg`` parameter is used.
+Input (parameter ``input``):
+  image  subscribe to ``image`` (sensor_msgs/Image) and ``camera_info``; detection
+         runs here with OpenCV (YuNet / Haar, optional HOG bodies)
+  grove  read a Seeed Grove Vision AI V2 over USB serial; detection runs on the
+         module, no image needed (``grove_port``, ``grove_model``, ``grove_size``)
 
-Subscribes
-  image        sensor_msgs/Image
-  camera_info  sensor_msgs/CameraInfo     (optional)
-Publishes
-  facetrack/result   std_msgs/String           full per-frame JSON (all faces, distances, group)
-  facetrack/aim      geometry_msgs/Vector3Stamped  x=yaw_deg, y=pitch_deg, z=distance_m (NaN if unknown)
-  facetrack/cmd      geometry_msgs/Twist       angular.z=yaw rate (rad/s, + = LEFT per REP-103),
-                                               angular.y=pitch rate (rad/s), linear.x=forward m/s
-  facetrack/debug_image  sensor_msgs/Image      annotated (if publish_debug_image)
+Camera intrinsics: from ``camera_info`` when it is published, else from the
+parameters calib / focal_mm+sensor_w_mm / hfov_deg / dfov_deg.
 
-Parameters: hfov_deg, detector (auto|yunet|haar), persons (bool), target_mode,
-            hold_distance_m (<=0 disables), publish_debug_image
+Method 2 (ground plane) needs camera height + tilt, from (first available):
+  vehicle_pose     geometry_msgs/PoseStamped, e.g. /mavros/local_position/pose
+                   (z = height, orientation = attitude; + param mount_tilt_deg)
+  altitude_range   sensor_msgs/Range from a downward rangefinder (overrides z)
+  camera_pose      geometry_msgs/Vector3: x = height m, y = tilt down deg, z = roll deg
+  parameters       cam_height_m (> 0 enables), cam_tilt_deg, cam_roll_deg
+Optional ``forward_range`` (sensor_msgs/Range) is used as the rangefinder cue.
+
+Publishes (all under facetrack/):
+  result       std_msgs/String               full JSON per frame (same as the laptop --json)
+  aim          geometry_msgs/Vector3Stamped  x = yaw deg (+ right), y = pitch deg (+ up), z = distance m
+  distance     geometry_msgs/Vector3Stamped  x = best distance, y = method 1 (size), z = method 2 (ground); NaN = n/a
+  cmd          geometry_msgs/Twist           angular.z yaw rate rad/s (+ = LEFT, REP-103),
+                                             angular.y pitch rate rad/s (+ = nose/camera DOWN), linear.x m/s
+  debug_image  sensor_msgs/Image             annotated frame (image input only)
 """
 
 from __future__ import annotations
 
 import math
+import time
 
 import rclpy
-from cv_bridge import CvBridge
-from geometry_msgs.msg import Twist, Vector3Stamped
+from geometry_msgs.msg import PoseStamped, Twist, Vector3, Vector3Stamped
 from rclpy.node import Node
-from sensor_msgs.msg import CameraInfo, Image
+from rclpy.qos import qos_profile_sensor_data
+from sensor_msgs.msg import CameraInfo, Image, Range
 from std_msgs.msg import String
 
 from facetrack import AimController, CameraModel, ControlConfig, FaceTrackPipeline, PipelineConfig
 from facetrack.cli.common import result_json
-from facetrack.detectors import make_detector
-from facetrack.draw import draw
+from facetrack.geometry import CameraPose, pose_from_flight_controller
+
+from .img import from_bgr, to_bgr
+from .webcam_node import camera_from_params, declare_camera_params
+
+STALE_S = 1.0
+NAN = float("nan")
+
+
+def _quat_to_pitch_roll(q):
+    """ENU/FLU quaternion -> (nose-up pitch deg, right-down roll deg)."""
+    w, x, y, z = q.w, q.x, q.y, q.z
+    roll = math.atan2(2 * (w * x + y * z), 1 - 2 * (x * x + y * y))
+    pitch = math.asin(max(-1.0, min(1.0, 2 * (w * y - z * x))))
+    # FLU: +pitch about the left axis is nose DOWN; +roll about forward is right side DOWN
+    return -math.degrees(pitch), math.degrees(roll)
 
 
 class FaceTrackNode(Node):
     def __init__(self):
         super().__init__("facetrack")
-        self.declare_parameter("hfov_deg", 70.0)
-        self.declare_parameter("detector", "auto")
-        self.declare_parameter("persons", False)
-        self.declare_parameter("target_mode", "sticky")
-        self.declare_parameter("hold_distance_m", 0.0)
-        self.declare_parameter("publish_debug_image", True)
-        p = self.get_parameter
-        self.detect = make_detector(p("detector").value, p("persons").value)
-        self.cfg = PipelineConfig(target_mode=p("target_mode").value)
-        hd = p("hold_distance_m").value
-        self.ctl = AimController(ControlConfig(hold_distance_m=hd if hd > 0 else None))
+        d = self.declare_parameter
+        d("input", "image")
+        d("detector", "auto")             # auto | yunet | haar
+        d("yunet_model", "")
+        d("persons", False)               # HOG body detector: body-height cue + feet for method 2
+        d("target_mode", "sticky")        # sticky | group | largest | closest
+        d("face_width_m", 0.150)
+        d("ipd_m", 0.063)
+        d("person_height_m", 1.70)
+        d("hold_distance_m", 0.0)         # > 0: controller also moves forward/back
+        d("max_yaw_rate_dps", 30.0)
+        d("cam_height_m", 0.0)
+        d("cam_tilt_deg", 0.0)
+        d("cam_roll_deg", 0.0)
+        d("mount_tilt_deg", 0.0)
+        d("publish_debug_image", True)
+        d("grove_port", "/dev/ttyACM0")
+        d("grove_model", "face")          # face | person | pose | coco
+        d("grove_size", "240x240")
+        declare_camera_params(self)
+        p = lambda n: self.get_parameter(n).value  # noqa: E731
+
+        cfg = PipelineConfig(target_mode=p("target_mode"))
+        cfg.distance.face_width_m = p("face_width_m")
+        cfg.distance.ipd_m = p("ipd_m")
+        cfg.distance.person_height_m = p("person_height_m")
+        if p("cam_height_m") > 0:
+            cfg.default_pose = CameraPose(p("cam_height_m"), p("cam_tilt_deg"), p("cam_roll_deg"))
+        self.cfg = cfg
+        hd = p("hold_distance_m")
+        self.ctl = AimController(ControlConfig(hold_distance_m=hd if hd > 0 else None,
+                                               max_yaw_rate_dps=p("max_yaw_rate_dps")))
         self.pipe = None
         self.info_cam = None
-        self.bridge = CvBridge()
-        self.create_subscription(Image, "image", self.on_image, 5)
-        self.create_subscription(CameraInfo, "camera_info", self.on_info, 5)
-        self.pub_json = self.create_publisher(String, "facetrack/result", 10)
-        self.pub_aim = self.create_publisher(Vector3Stamped, "facetrack/aim", 10)
-        self.pub_cmd = self.create_publisher(Twist, "facetrack/cmd", 10)
-        self.pub_dbg = self.create_publisher(Image, "facetrack/debug_image", 2)
+        self.v = {}   # live inputs: name -> (value, time)
 
+        pub = self.create_publisher
+        self.pub_json = pub(String, "facetrack/result", 10)
+        self.pub_aim = pub(Vector3Stamped, "facetrack/aim", 10)
+        self.pub_dist = pub(Vector3Stamped, "facetrack/distance", 10)
+        self.pub_cmd = pub(Twist, "facetrack/cmd", 10)
+        self.pub_dbg = pub(Image, "facetrack/debug_image", 2)
+
+        sub = self.create_subscription
+        sub(PoseStamped, "vehicle_pose", self.on_vehicle_pose, qos_profile_sensor_data)
+        sub(Range, "altitude_range", lambda m: self._range("agl", m), qos_profile_sensor_data)
+        sub(Range, "forward_range", lambda m: self._range("fwd", m), qos_profile_sensor_data)
+        sub(Vector3, "camera_pose", lambda m: self._set("cam_pose", CameraPose(m.x, m.y, m.z)), 10)
+
+        self.mode = p("input")
+        if self.mode == "image":
+            from facetrack.detectors import make_detector
+            self.detect = make_detector(p("detector"), p("persons"), p("yunet_model") or None)
+            aspect = getattr(self.detect, "face_box_aspect", None)
+            if aspect:
+                cfg.distance.face_height_m = cfg.distance.face_width_m * aspect
+            sub(Image, "image", self.on_image, qos_profile_sensor_data)
+            sub(CameraInfo, "camera_info", self.on_info, qos_profile_sensor_data)
+        elif self.mode == "grove":
+            from facetrack.cli.grove_usb import LABELS
+            from facetrack.sscma import SSCMASerial
+            self.labels, self.default_label = LABELS[p("grove_model")]
+            mw, mh = (int(x) for x in p("grove_size").lower().split("x"))
+            self.grove_cam = self._grove_camera(mw, mh)
+            self.dev = SSCMASerial(p("grove_port"))
+            self.dev.stop()
+            time.sleep(0.2)
+            self.dev.start(with_image=False)
+            self.create_timer(0.01, self.on_grove)
+            self.get_logger().info(f"Grove Vision AI V2 on {p('grove_port')}, model coords {mw}x{mh}, "
+                                   f"HFOV {self.grove_cam.hfov_deg:.1f} deg")
+        else:
+            raise ValueError("input must be 'image' or 'grove'")
+
+    # ------------------------------------------------------------ live inputs
+    def _set(self, k, val):
+        self.v[k] = (val, time.monotonic())
+
+    def _get(self, k):
+        item = self.v.get(k)
+        return item[0] if item and time.monotonic() - item[1] < STALE_S else None
+
+    def _range(self, key, m: Range):
+        if m.min_range <= m.range <= m.max_range and math.isfinite(m.range):
+            self._set(key, float(m.range))
+
+    def on_vehicle_pose(self, m: PoseStamped):
+        pitch, roll = _quat_to_pitch_roll(m.pose.orientation)
+        self._set("vehicle", (float(m.pose.position.z), pitch, roll))
+
+    def current_pose(self):
+        veh = self._get("vehicle")
+        if veh is not None:
+            agl = self._get("agl")
+            return pose_from_flight_controller(agl if agl is not None else veh[0], veh[1], veh[2],
+                                               self.get_parameter("mount_tilt_deg").value)
+        cp = self._get("cam_pose")
+        if cp is not None:
+            return cp
+        return self.cfg.default_pose
+
+    # ------------------------------------------------------------------ image
     def on_info(self, msg: CameraInfo):
         k = list(msg.k)
         if k[0] <= 0:
             return
-        self.info_cam = CameraModel(msg.width, msg.height, k[0], k[4], k[2], k[5],
-                                    tuple(msg.d[:5]) if msg.distortion_model in ("plumb_bob", "rational_polynomial") else (),
-                                    "camera_info")
+        dist = tuple(msg.d[:5]) if msg.distortion_model in ("plumb_bob", "rational_polynomial") else ()
+        self.info_cam = CameraModel(msg.width, msg.height, k[0], k[4], k[2], k[5], dist, "camera_info")
 
     def _camera(self, w, h):
         if self.info_cam is not None:
             c = self.info_cam
             return c if (c.width, c.height) == (w, h) else c.scaled(w, h)
-        return CameraModel.from_fov(w, h, hfov_deg=self.get_parameter("hfov_deg").value)
+        return camera_from_params(self, w, h)
 
-    def on_image(self, msg: Image):
-        img = self.bridge.imgmsg_to_cv2(msg, "bgr8")
-        h, w = img.shape[:2]
-        cam = self._camera(w, h)
+    def _grove_camera(self, w, h):
+        p = self.get_parameter
+        if p("calib").value or p("hfov_deg").value > 0 or (p("focal_mm").value > 0 and p("sensor_w_mm").value > 0):
+            return camera_from_params(self, w, h)
+        return CameraModel.from_preset("grove_vai_v2_ov5647_62", w, h)
+
+    def _run(self, cam, dets, header):
         if self.pipe is None:
             self.pipe = FaceTrackPipeline(cam, self.cfg)
-            self.get_logger().info(f"camera {cam.name}: {w}x{h} HFOV {cam.hfov_deg:.1f} deg")
+            self.get_logger().info(f"camera {cam.name}: {cam.width}x{cam.height}, HFOV {cam.hfov_deg:.1f} deg")
         elif cam != self.pipe.camera:
             self.pipe.set_camera(cam)
-        t = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
-        res = self.pipe.process(self.detect(img), t)
+        t = header.stamp.sec + header.stamp.nanosec * 1e-9
+        pose = self.current_pose()
+        res = self.pipe.process(dets, t, pose, self._get("fwd"))
         cmd = self.ctl.update(res.target, res.target_distance_m, t)
+        self._publish(res, cmd, header)
+        return res, cmd
 
+    def on_image(self, msg: Image):
+        try:
+            img = to_bgr(msg)
+        except ValueError as e:
+            self.get_logger().error(str(e), throttle_duration_sec=5.0)
+            return
+        h, w = img.shape[:2]
+        res, cmd = self._run(self._camera(w, h), self.detect(img), msg.header)
+        if self.get_parameter("publish_debug_image").value and self.pub_dbg.get_subscription_count() > 0:
+            from facetrack.draw import draw
+            self.pub_dbg.publish(from_bgr(draw(img, res, self.pipe.camera, cmd), msg.header))
+
+    # ------------------------------------------------------------------ grove
+    def on_grove(self):
+        from facetrack.sscma import parse_invoke
+        from std_msgs.msg import Header
+        for ev in self.dev.read_events():
+            if ev.get("name") != "INVOKE" or ev.get("type") != 1:
+                continue
+            dets, res_wh = parse_invoke(ev, self.labels, self.default_label)
+            if res_wh and res_wh != (self.grove_cam.width, self.grove_cam.height):
+                self.grove_cam = self._grove_camera(*res_wh)
+            hdr = Header()
+            hdr.stamp = self.get_clock().now().to_msg()
+            hdr.frame_id = "grove_camera"
+            self._run(self.grove_cam, dets, hdr)
+
+    # ---------------------------------------------------------------- outputs
+    def _publish(self, res, cmd, header):
         self.pub_json.publish(String(data=result_json(res, cmd)))
+
+        def f(x):
+            return NAN if x is None else float(x)
         if res.target is not None:
             v = Vector3Stamped()
-            v.header = msg.header
-            v.vector.x = res.target.yaw_deg
-            v.vector.y = res.target.pitch_deg
-            v.vector.z = res.target_distance_m if res.target_distance_m is not None else math.nan
+            v.header = header
+            v.vector.x, v.vector.y, v.vector.z = res.target.yaw_deg, res.target.pitch_deg, f(res.target_distance_m)
             self.pub_aim.publish(v)
+        dmsg = Vector3Stamped()
+        dmsg.header = header
+        dmsg.vector.x = f(res.target_distance_m)
+        dmsg.vector.y = f(res.target_distance_size_m)
+        dmsg.vector.z = f(res.target_distance_ground_m)
+        self.pub_dist.publish(dmsg)
         tw = Twist()
         if cmd.valid:
-            tw.angular.z = -math.radians(cmd.yaw_rate_dps)   # REP-103: +z yaw is counter-clockwise (left)
-            tw.angular.y = -math.radians(cmd.pitch_rate_dps)  # REP-103: +y pitch tilts the nose down
+            tw.angular.z = -math.radians(cmd.yaw_rate_dps)    # REP-103: +z = counter-clockwise (turn left)
+            tw.angular.y = -math.radians(cmd.pitch_rate_dps)  # REP-103: +y = nose down
             tw.linear.x = cmd.forward_mps
         self.pub_cmd.publish(tw)
-        if self.get_parameter("publish_debug_image").value:
-            out = self.bridge.cv2_to_imgmsg(draw(img, res, cam, cmd), "bgr8")
-            out.header = msg.header
-            self.pub_dbg.publish(out)
+
+    def destroy_node(self):
+        if getattr(self, "dev", None) is not None:
+            self.dev.stop()
+        super().destroy_node()
 
 
 def main():
@@ -114,7 +260,7 @@ def main():
     except KeyboardInterrupt:
         pass
     node.destroy_node()
-    rclpy.shutdown()
+    rclpy.try_shutdown()
 
 
 if __name__ == "__main__":
