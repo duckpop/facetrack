@@ -21,7 +21,7 @@ from .geometry import (CameraPose, DistanceConfig, aim_at, combine, estimate_dis
 from .tracker import Tracker, TrackerConfig
 from .types import BBox, Detection, FaceResult, FrameResult, GroupResult, Point
 
-TARGET_MODES = ("sticky", "group", "largest", "closest")
+TARGET_MODES = ("sticky", "group", "largest", "closest", "pointed")
 
 
 @dataclass
@@ -142,6 +142,7 @@ class FaceTrackPipeline:
         timestamp: float = 0.0,
         pose: Optional[CameraPose] = None,
         rangefinder_m: Optional[float] = None,
+        pointed_px: Optional[Point] = None,
     ) -> FrameResult:
         """pose: camera height/tilt for method 2 (else cfg.default_pose; None disables it).
         rangefinder_m: forward rangefinder reading, used when the target is inside its beam."""
@@ -184,7 +185,11 @@ class FaceTrackPipeline:
             xs = [x for x in xs if x is not None]
             return sum(xs) / len(xs) if xs else None
 
-        if cfg.target_mode == "group" and group is not None:
+        pointed = aim_at(cam, pointed_px) if pointed_px is not None else None
+        if cfg.target_mode == "pointed":
+            # follow the spot you point at (hand gesture); nothing to follow when not pointing
+            target, kind, tdist, tsize, tground = pointed, ("pointed" if pointed else "none"), None, None, None
+        elif cfg.target_mode == "group" and group is not None:
             target, kind, tdist = group.aim, "group", group.distance_m
             tsize, tground = mean(f.distance_size_m for f in faces), mean(f.distance_ground_m for f in faces)
         else:
@@ -194,4 +199,5 @@ class FaceTrackPipeline:
             tdist = sel.distance_m if sel else None
             tsize = sel.distance_size_m if sel else None
             tground = sel.distance_ground_m if sel else None
-        return FrameResult(timestamp, (cam.width, cam.height), faces, group, target, kind, tdist, tsize, tground)
+        return FrameResult(timestamp, (cam.width, cam.height), faces, group, target, kind, tdist, tsize, tground,
+                           pointed)

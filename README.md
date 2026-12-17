@@ -38,7 +38,7 @@ facetrack-download-models          # YuNet face model, ~230 kB (gives eye landma
 facetrack-webcam                   # default webcam, generic 70° diagonal FOV
 ```
 
-Keys: `q` quit · `g` cycle target mode (sticky / group / largest / closest) · `1`–`9` lock onto a track id ·
+Keys: `q` quit · `g` cycle target mode (sticky / group / largest / closest / pointed) · `1`–`9` lock onto a track id ·
 `k` self-calibrate (see below) · `s` save the camera model to `camera.json`.
 
 Useful flags:
@@ -50,6 +50,8 @@ facetrack-webcam --persons                 # add the body detector -> body-heigh
 facetrack-webcam --persons --cam-height 1.1 --cam-tilt 10   # camera on a tripod: enables method 2
 facetrack-webcam --persons --mavlink udp:127.0.0.1:14550    # live height/attitude from a drone or ArduPilot SITL
 facetrack-webcam --target group            # aim at the middle of everyone
+facetrack-webcam --gestures                 # point = mark a spot, open palm = photo (needs mediapipe, see docs/ROS2.md)
+facetrack-webcam --gestures --target pointed   # aim follows where you point
 facetrack-webcam --json --headless         # just print results (pipe into anything)
 facetrack-webcam --source clip.mp4 --save out.mp4
 facetrack-webcam --source photo.jpg --save out.jpg

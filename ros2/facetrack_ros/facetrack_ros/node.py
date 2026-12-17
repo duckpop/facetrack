@@ -27,6 +27,8 @@ Publishes (all under facetrack/):
                                              angular.y pitch rate rad/s (+ = nose/camera DOWN), linear.x m/s
   debug_image  sensor_msgs/Image             annotated frame, scaled by debug_scale (webcam/image input)
   debug_image/compressed  sensor_msgs/CompressedImage  same, JPEG (much lighter for rqt_image_view)
+  pointed      geometry_msgs/Vector3Stamped  x = yaw deg, y = pitch deg to the spot a pointing hand marks
+  photo        std_msgs/String               path of each photo taken with the open-palm gesture
 
 Parameter ``show_window`` (webcam/image input) opens an OpenCV window with the
 annotated live view: no ROS image transport involved.
@@ -94,6 +96,9 @@ class FaceTrackNode(Node):
         d("width", 1280)
         d("height", 720)
         d("fps", 30.0)
+        d("gestures", True)               # hand gestures (needs mediapipe): point = mark a spot, open palm = photo
+        d("photo_dir", "~/facetrack_photos")
+        d("gesture_model", "")
         d("fourcc", "")                   # webcam pixel format: "" = try MJPG first, or MJPG / YUYV
         d("grove_port", "/dev/ttyACM0")
         d("grove_model", "face")          # face | person | pose | coco
@@ -122,7 +127,10 @@ class FaceTrackNode(Node):
         self.pub_cmd = pub(Twist, "facetrack/cmd", 10)
         self.pub_dbg = pub(Image, "facetrack/debug_image", 1)
         self.pub_dbg_c = pub(CompressedImage, "facetrack/debug_image/compressed", 1)
+        self.pub_pointed = pub(Vector3Stamped, "facetrack/pointed", 10)
+        self.pub_photo = pub(String, "facetrack/photo", 10)
         self.stats = {"n": 0, "det_ms": 0.0, "t0": time.monotonic()}
+        self.gest = None
 
         sub = self.create_subscription
         sub(PoseStamped, "vehicle_pose", self.on_vehicle_pose, qos_profile_sensor_data)
@@ -137,6 +145,13 @@ class FaceTrackNode(Node):
             aspect = getattr(self.detect, "face_box_aspect", None)
             if aspect:
                 cfg.distance.face_height_m = cfg.distance.face_width_m * aspect
+            if p("gestures"):
+                from facetrack.hands import GestureEngine, try_make_hands
+                hands = try_make_hands(p("gesture_model") or None, log=self.get_logger().warning)
+                if hands is not None:
+                    self.gest = GestureEngine(hands, p("photo_dir"), p("detect_width"))
+                    self.get_logger().info(f"hand gestures on: point = mark a spot, hold an open palm = photo "
+                                           f"(saved to {self.gest.photo_dir})")
         if self.mode == "image":
             # Keep only the newest frame: if detection is slower than the camera we skip
             # frames instead of falling behind.  Reliable by default: big raw images are
@@ -212,7 +227,7 @@ class FaceTrackNode(Node):
             return camera_from_params(self, w, h)
         return CameraModel.from_preset("grove_vai_v2_ov5647_62", w, h)
 
-    def _run(self, cam, dets, header):
+    def _run(self, cam, dets, header, pointed_px=None, gres=None, photo=None):
         if self.pipe is None:
             self.pipe = FaceTrackPipeline(cam, self.cfg)
             self.get_logger().info(f"camera {cam.name}: {cam.width}x{cam.height}, HFOV {cam.hfov_deg:.1f} deg")
@@ -220,9 +235,9 @@ class FaceTrackNode(Node):
             self.pipe.set_camera(cam)
         t = header.stamp.sec + header.stamp.nanosec * 1e-9
         pose = self.current_pose()
-        res = self.pipe.process(dets, t, pose, self._get("fwd"))
+        res = self.pipe.process(dets, t, pose, self._get("fwd"), pointed_px)
         cmd = self.ctl.update(res.target, res.target_distance_m, t)
-        self._publish(res, cmd, header)
+        self._publish(res, cmd, header, gres, photo)
         return res, cmd
 
     def on_image(self, msg: Image):
@@ -297,9 +312,13 @@ class FaceTrackNode(Node):
     def _process_frame(self, img, cam, header):
         t0 = time.monotonic()
         dets = self._detect(img)
+        gres = photo = None
+        if self.gest is not None:
+            t = header.stamp.sec + header.stamp.nanosec * 1e-9
+            gres, photo = self.gest.step(img, t, [d.bbox for d in dets])
         self.stats["det_ms"] += (time.monotonic() - t0) * 1000
-        res, cmd = self._run(cam, dets, header)
-        self._debug_outputs(img, res, cmd, header)
+        res, cmd = self._run(cam, dets, header, gres.pointed_px if gres else None, gres, photo)
+        self._debug_outputs(img, res, cmd, header, gres)
         st = self.stats
         st["n"] += 1
         el = time.monotonic() - st["t0"]
@@ -316,7 +335,7 @@ class FaceTrackNode(Node):
             return False
         return True
 
-    def _debug_outputs(self, img, res, cmd, header):
+    def _debug_outputs(self, img, res, cmd, header, gres=None):
         p = self.get_parameter
         want_raw = self.pub_dbg.get_subscription_count() > 0
         want_jpg = self.pub_dbg_c.get_subscription_count() > 0
@@ -326,6 +345,8 @@ class FaceTrackNode(Node):
         import cv2
         from facetrack.draw import draw
         vis = draw(img.copy(), res, self.pipe.camera, cmd)
+        if self.gest is not None:
+            self.gest.overlay(vis, gres, header.stamp.sec + header.stamp.nanosec * 1e-9)
         if show:
             cv2.putText(vis, f"mode: {self.cfg.target_mode}  (G = switch, Q = close window)", (8, 22),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2, cv2.LINE_AA)
@@ -369,8 +390,16 @@ class FaceTrackNode(Node):
             self._run(self.grove_cam, dets, hdr)
 
     # ---------------------------------------------------------------- outputs
-    def _publish(self, res, cmd, header):
-        self.pub_json.publish(String(data=result_json(res, cmd)))
+    def _publish(self, res, cmd, header, gres=None, photo=None):
+        self.pub_json.publish(String(data=result_json(res, cmd, gres, photo)))
+        if res.pointed is not None:
+            v = Vector3Stamped()
+            v.header = header
+            v.vector.x, v.vector.y, v.vector.z = res.pointed.yaw_deg, res.pointed.pitch_deg, NAN
+            self.pub_pointed.publish(v)
+        if photo:
+            self.pub_photo.publish(String(data=photo))
+            self.get_logger().info(f"photo saved: {photo}")
 
         def f(x):
             return NAN if x is None else float(x)

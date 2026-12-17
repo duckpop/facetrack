@@ -149,6 +149,7 @@ class FrameResult:
     target_distance_m: Optional[float]
     target_distance_size_m: Optional[float] = None     # method 1 for the target
     target_distance_ground_m: Optional[float] = None   # method 2 for the target
+    pointed: Optional[Aim] = None                      # spot marked by a pointing hand, if any
 
     def to_dict(self) -> dict:
         return asdict(self)

@@ -38,6 +38,9 @@ def main(argv=None) -> int:
     ap.add_argument("--headless", action="store_true", help="no window")
     ap.add_argument("--known-distance", type=float, help="metres, for the K self-calibration key")
     ap.add_argument("--max-frames", type=int, default=0)
+    ap.add_argument("--gestures", action="store_true",
+                    help="hand gestures (needs mediapipe): point = mark a spot, hold an open palm = take a photo")
+    ap.add_argument("--photo-dir", default="~/facetrack_photos")
     ap.add_argument("--save", help="write the annotated frame(s) here (image path, or video .mp4/.avi)")
     add_camera_args(ap)
     add_pipeline_args(ap)
@@ -77,6 +80,12 @@ def main(argv=None) -> int:
     if is_image:
         pipe.cfg.tracker.min_hits = 1
     ctl = AimController(control_config_from_args(a))
+    gest = None
+    if a.gestures:
+        from ..hands import GestureEngine, try_make_hands
+        hands = try_make_hands(log=lambda m: print(f"[facetrack] {m}", file=sys.stderr))
+        if hands is not None:
+            gest = GestureEngine(hands, a.photo_dir)
 
     n, t0, frame, writer = 0, time.time(), frame0, None
     outs = Outputs(a)
@@ -84,11 +93,19 @@ def main(argv=None) -> int:
     while True:
         now = time.time() - t0
         pose, rng = current_pose(a, pipe.cfg, link)
-        res = pipe.process(detect(frame), now, pose, rng)
+        dets = detect(frame)
+        gres = photo = None
+        if gest is not None:
+            gres, photo = gest.step(frame, now, [d.bbox for d in dets])
+            if photo:
+                print(f"[facetrack] photo saved: {photo}", file=sys.stderr)
+        res = pipe.process(dets, now, pose, rng, gres.pointed_px if gres else None)
         cmd = ctl.update(res.target, res.target_distance_m, now)
-        outs.emit(res, cmd, pose)
+        outs.emit(res, cmd, pose, gres, photo)
         if a.save or not a.headless:
             vis = draw(frame.copy(), res, pipe.camera, cmd)
+            if gest is not None:
+                gest.overlay(vis, gres, now)
             cv2.putText(vis, f"mode {pipe.cfg.target_mode} | HFOV {pipe.camera.hfov_deg:.0f}", (8, 18),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1, cv2.LINE_AA)
             if a.save:

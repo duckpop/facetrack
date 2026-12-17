@@ -81,7 +81,7 @@ def control_config_from_args(a) -> ControlConfig:
     return ControlConfig(hold_distance_m=a.hold_distance)
 
 
-def result_json(res, cmd=None) -> str:
+def result_json(res, cmd=None, gest=None, photo_path=None) -> str:
     def r(x):
         return round(x, 3) if isinstance(x, float) else x
     out = {
@@ -111,6 +111,16 @@ def result_json(res, cmd=None) -> str:
     if res.group and res.group.count > 1:
         out["group"] = {"count": res.group.count, "yaw_deg": r(res.group.aim.yaw_deg),
                         "pitch_deg": r(res.group.aim.pitch_deg), "distance_m": r(res.group.distance_m)}
+    if res.pointed is not None:
+        p = res.pointed
+        out["pointed"] = {"px": [r(p.center_px[0]), r(p.center_px[1])], "yaw_deg": r(p.yaw_deg),
+                          "pitch_deg": r(p.pitch_deg), "direction": p.direction}
+    if gest is not None:
+        out["gestures"] = [g for g in gest.gestures if g]
+        if gest.pointed_hit is not None:
+            out["pointed"]["hit_face_index"] = gest.pointed_hit
+    if photo_path:
+        out["photo"] = photo_path
     if cmd is not None:
         out["cmd"] = {"valid": cmd.valid, "yaw_rate_dps": r(cmd.yaw_rate_dps),
                       "pitch_rate_dps": r(cmd.pitch_rate_dps), "forward_mps": r(cmd.forward_mps)}
@@ -170,8 +180,8 @@ class Outputs:
             host, port = a.udp.rsplit(":", 1)
             self.udp = (socket.socket(socket.AF_INET, socket.SOCK_DGRAM), (host, int(port)))
 
-    def emit(self, res, cmd=None, pose=None) -> None:
-        line = result_json(res, cmd)
+    def emit(self, res, cmd=None, pose=None, gres=None, photo=None) -> None:
+        line = result_json(res, cmd, gres, photo)
         if self.json:
             print(line, flush=True)
         if self.udp:

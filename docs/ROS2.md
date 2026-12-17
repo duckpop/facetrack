@@ -101,7 +101,32 @@ A value of `.nan` means "not available". For example, method 2 shows `.nan` unti
 | `/facetrack/debug_image` | `sensor_msgs/Image` | annotated frame (image input only) |
 | `/camera/image_raw`, `/camera/camera_info` | | from the webcam node; `camera_info` holds the intrinsics built from your specs |
 
+| `/facetrack/pointed` | `geometry_msgs/Vector3Stamped` | where you're pointing: x yaw deg, y pitch deg (gestures on) |
+| `/facetrack/photo` | `std_msgs/String` | path of each photo taken with an open palm |
+
 Record a test run with `ros2 bag record /facetrack/result /facetrack/distance /facetrack/aim`.
+
+## Hand gestures (point = mark a spot, open palm = photo)
+
+Install once (the `--no-deps` matters: mediapipe would otherwise pull in a second OpenCV that breaks the apt one):
+
+```bash
+sudo apt install libegl1 libgles2 python3-matplotlib
+pip install --user --break-system-packages --no-deps mediapipe absl-py certifi "flatbuffers~=25.9" sounddevice
+ros2 run facetrack_ros download_models      # also fetches the 8 MB gesture model
+```
+
+Gestures are on by default when mediapipe is installed (the node logs `hand gestures on`, or why they are off).
+
+* **Point** with your index finger: a yellow line runs from your finger, and a crosshair marks the spot it points at.
+  If the line crosses a face or person, the spot snaps to them. The direction is in the JSON (`"pointed"`) and on
+  `/facetrack/pointed`.
+* `target_mode:=pointed` makes the aim (and `/facetrack/cmd`) follow the pointed spot instead of a face. When no one
+  is pointing, the target is "none" and the command is zero.
+* **Open palm** held still for about 0.6 s (a bar fills up) takes a photo: the screen flashes and the plain camera
+  frame (no boxes) is saved to `~/facetrack_photos/photo_<date>_<time>.jpg` and published on `/facetrack/photo`.
+  Lower your hand before the next photo; there's a 3 s gap between photos.
+* Turn off with `gestures:=false`; change the folder with `photo_dir:=/some/dir`. Gestures cost about 20–25 ms a frame.
 
 ## 5. Method 2 from a real drone (MAVROS)
 

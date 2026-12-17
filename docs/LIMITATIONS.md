@@ -42,7 +42,15 @@ For true ranging, add a forward rangefinder (ToF/LiDAR, used automatically as th
 
 ## Detection and tracking
 
-* "Group" aiming uses the plain centroid of face centres. With one person near and one far, it aims between them.
+* "Group" aiming uses the middle of the box around all faces. With one person near and one far, it aims between them.
+* **Hand gestures are 2D only.** The pointed spot is the 2D line from your index knuckle through the fingertip,
+  extended in the image. It has no depth: pointing "at" something behind or in front of your hand only works if the
+  line in the picture passes over it. If the line crosses a face or person box it snaps to that box's centre;
+  otherwise it lands about 6 finger-lengths past the tip. Treat it as "roughly that way", not a laser pointer.
+* Gestures run on the laptop / ROS 2 only. The Grove Vision AI V2 runs one model at a time and has no hand-landmark
+  model, so pointing can't run there. An open-palm photo is possible on the Grove in principle (SenseCraft's
+  rock-paper-scissors model, "paper" = open palm, plus `AT+ACTION` with `save_jpeg()` to its TF card), but it
+  replaces the face model while it runs and isn't implemented.
 * The sticky tracker matches by box overlap and position only (no appearance features). Two people crossing can swap IDs.
 * `MODEL_PERSON` and body-only detections **guess** the head position from the body box (`"guessed": true` in the JSON).
 * YuNet and Haar miss faces in profile, at steep angles, in backlight or with masks. Haar and the HOG body detector
