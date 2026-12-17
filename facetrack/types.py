@@ -134,7 +134,7 @@ class FaceResult:
 class GroupResult:
     count: int
     bbox: BBox                 # union of all face boxes
-    aim: Aim                   # aim at the centroid of all face centres
+    aim: Aim                   # aim at the centre of the box around all faces
     distance_m: Optional[float]  # mean of the fused face distances
 
 

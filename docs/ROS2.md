@@ -61,7 +61,9 @@ Useful options (add any of them to the line above):
 | `persons:=true` | also detect bodies: adds the body-height cue and lets method 2 see the feet (**much** slower, a few fps) |
 | `detect_width:=480` | run the detector on a smaller copy of the frame (default 640): faster, but finds fewer far-away faces |
 | `cam_height_m:=1.1 cam_tilt_deg:=10` | camera height and tilt, which turns on **method 2** (ground plane) |
-| `target_mode:=group` | aim at the middle of everyone, instead of following one person |
+| `target_mode:=group` | aim at the middle of the box around everyone (magenta box), instead of following one person. Press **G** in the live window to switch modes |
+| `width:=640 height:=480` | lower camera resolution: many webcams only do 30 fps at 640×480 (check with `v4l2-ctl --list-formats-ext`) |
+| `fourcc:=MJPG` or `fourcc:=YUYV` | force the webcam's pixel format |
 
 **Grove Vision AI V2 over USB** (the detector runs on the module, so no image is needed):
 

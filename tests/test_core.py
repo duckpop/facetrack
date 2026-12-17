@@ -180,15 +180,18 @@ def test_pipeline_single_face_two_distances():
     json.dumps(res.to_dict())  # serialisable for ROS / logging
 
 
-def test_pipeline_group_centroid_and_sticky():
+def test_pipeline_group_box_center_and_sticky():
     cam = CameraModel.from_fov(1280, 720, hfov_deg=70)
     a = synth_face(cam, -0.5, 0, 2.0)
     b = synth_face(cam, 0.5, 0, 1.5)
     g = FaceTrackPipeline(cam, PipelineConfig(target_mode="group"))
     res = run(g, [[a, b]] * 3)
     assert res.group.count == 2 and res.target_kind == "group"
-    mid = (a.bbox.center[0] + b.bbox.center[0]) / 2
-    assert res.target.center_px[0] == pytest.approx(mid, abs=1)
+    # aims at the middle of the box around everyone, not the average of face centres
+    gb = a.bbox.union(b.bbox)
+    assert res.group.bbox.x <= min(a.bbox.x, b.bbox.x) + 1 and res.group.bbox.x2 >= max(a.bbox.x2, b.bbox.x2) - 1
+    assert res.target.center_px[0] == pytest.approx(gb.center[0], abs=1)
+    assert res.target.center_px[1] == pytest.approx(gb.center[1], abs=1)
 
     s = FaceTrackPipeline(cam, PipelineConfig(target_mode="sticky"))
     res = run(s, [[a, b]] * 3)
@@ -377,3 +380,12 @@ def test_pipeline_two_independent_methods_agree():
     # rangefinder on target joins in; off target it's ignored
     res2 = pipe.process([face, person], 1.0, rangefinder_m=truth)
     assert res2.faces[0].distance_range_m is None   # target is off-centre, outside the 5 deg beam
+
+
+def test_group_aims_at_box_center_not_centroid():
+    cam = CameraModel.from_fov(1280, 720, hfov_deg=70)
+    # three people: two close together on the left, one on the right
+    dets = [Detection(BBox(100, 300, 60, 60), 0.9), Detection(BBox(180, 300, 60, 60), 0.9),
+            Detection(BBox(900, 200, 120, 140), 0.9)]
+    res = run(FaceTrackPipeline(cam, PipelineConfig(target_mode="group")), [dets] * 3)
+    assert res.target.center_px == pytest.approx(((100 + 1020) / 2, (200 + 360) / 2), abs=0.5)

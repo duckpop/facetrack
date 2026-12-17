@@ -287,15 +287,17 @@ void loop() {
   int chosen = -1;
 
   if (n > 0 && group_mode) {
-    float sx = 0, sy = 0, sd = 0; int nd = 0;
+    // aim at the centre of the box that encloses every face (same as Python)
+    float x1 = 1e9f, y1 = 1e9f, x2 = -1e9f, y2 = -1e9f, sd = 0; int nd = 0;
     for (int i = 0; i < n; i++) {
       const Target &t = cands[i];
-      sx += t.face.x + t.face.w / 2; sy += t.face.y + t.face.h / 2;
+      x1 = fminf(x1, t.face.x); y1 = fminf(y1, t.face.y);
+      x2 = fmaxf(x2, t.face.x + t.face.w); y2 = fmaxf(y2, t.face.y + t.face.h);
       Distances d = estimateDistances(cam, &t.face, t.face_is_guess, t.lm, t.has_person ? &t.person : nullptr,
                                       dcfg, pose);
       if (!isnan(d.combined)) { sd += d.combined; nd++; }
     }
-    aim = aimAt(cam, sx / n, sy / n);
+    aim = aimAt(cam, (x1 + x2) / 2, (y1 + y2) / 2);
     aim_ptr = &aim;
     target_dist = nd ? sd / nd : NAN;
   } else {
@@ -320,6 +322,7 @@ void loop() {
   // One JSON line per frame (same field names as the Python app).
   Serial.printf("{\"t\":%.3f,\"n\":%d,\"target\":\"%s\",", now / 1000.0f, n,
                 aim_ptr ? (group_mode ? "group" : "face") : "none");
+  if (aim_ptr && group_mode) Serial.printf("\"group_count\":%d,", n);
   if (aim_ptr) {
     printJsonNum("yaw_deg", aim.yaw_deg); printJsonNum("pitch_deg", aim.pitch_deg);
     Serial.printf("\"offset_px\":[%.1f,%.1f],", aim.dx, aim.dy);

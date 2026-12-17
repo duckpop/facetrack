@@ -18,6 +18,7 @@ ARGS = {
     "input": ("webcam", "webcam (read inside facetrack, fastest) | camera_node | grove | topic"),
     "show_window": ("true", "open a live OpenCV window with boxes/angles/distances"),
     "fps": ("30.0", "webcam frame rate"),
+    "fourcc": ("", "webcam pixel format: empty = try MJPG first; or MJPG / YUYV (see v4l2-ctl --list-formats-ext)"),
     "detect_width": ("640", "detector input width (smaller = faster); 0 = full resolution"),
     "device": ("0", "webcam index or /dev/videoN or a video file"),
     "width": ("1280", "requested webcam width"),
@@ -50,7 +51,7 @@ def _nodes(context):
     mode = a["input"]
     params = dict(cam_params,
                   input={"grove": "grove", "webcam": "webcam"}.get(mode, "image"),
-                  device=a["device"], width=int(a["width"]), height=int(a["height"]), fps=float(a["fps"]),
+                  device=a["device"], width=int(a["width"]), height=int(a["height"]), fps=float(a["fps"]), fourcc=a["fourcc"],
                   show_window=a["show_window"].lower() == "true", detect_width=int(a["detect_width"]),
                   detector=a["detector"], persons=a["persons"].lower() == "true",
                   target_mode=a["target_mode"], cam_height_m=float(a["cam_height_m"]),
@@ -64,7 +65,7 @@ def _nodes(context):
         nodes.append(Node(package="facetrack_ros", executable="webcam_node", name="webcam", namespace="camera",
                           output="screen",
                           parameters=[dict(cam_params, device=a["device"], width=int(a["width"]),
-                                           height=int(a["height"]), fps=float(a["fps"]))]))
+                                           height=int(a["height"]), fps=float(a["fps"]), fourcc=a["fourcc"])]))
     nodes.append(Node(package="facetrack_ros", executable="facetrack_node", name="facetrack", output="screen",
                       parameters=[params],
                       remappings=[("image", image), ("camera_info", info), ("vehicle_pose", a["vehicle_pose"])]))

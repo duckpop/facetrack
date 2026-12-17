@@ -59,13 +59,15 @@ class WebcamNode(Node):
         self.declare_parameter("width", 1280)
         self.declare_parameter("height", 720)
         self.declare_parameter("fps", 30.0)
+        self.declare_parameter("fourcc", "")
         self.declare_parameter("frame_id", "camera")
         declare_camera_params(self)
         dev = str(self.get_parameter("device").value)
         from .capture import open_camera
         self.cap, frame, how = open_camera(dev, self.get_parameter("width").value,
                                            self.get_parameter("height").value, self.get_parameter("fps").value,
-                                           log=self.get_logger().warning)
+                                           log=self.get_logger().warning,
+                                           fourcc=self.get_parameter("fourcc").value)
         self.is_file = how == "file"
         h, w = frame.shape[:2]
         self.cam = camera_from_params(self, w, h)

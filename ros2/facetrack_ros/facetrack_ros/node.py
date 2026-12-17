@@ -39,6 +39,7 @@ import threading
 import time
 
 import rclpy
+import rclpy.parameter
 from geometry_msgs.msg import PoseStamped, Twist, Vector3, Vector3Stamped
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
@@ -93,6 +94,7 @@ class FaceTrackNode(Node):
         d("width", 1280)
         d("height", 720)
         d("fps", 30.0)
+        d("fourcc", "")                   # webcam pixel format: "" = try MJPG first, or MJPG / YUYV
         d("grove_port", "/dev/ttyACM0")
         d("grove_model", "face")          # face | person | pose | coco
         d("grove_size", "240x240")
@@ -238,7 +240,7 @@ class FaceTrackNode(Node):
         dev = str(p("device"))
         from .capture import open_camera
         self.cap, frame, how = open_camera(dev, p("width"), p("height"), p("fps"),
-                                           log=self.get_logger().warning)
+                                           log=self.get_logger().warning, fourcc=p("fourcc"))
         self.is_file = how == "file"
         h, w = frame.shape[:2]
         self.webcam_cam = camera_from_params(self, w, h)
@@ -325,8 +327,18 @@ class FaceTrackNode(Node):
         from facetrack.draw import draw
         vis = draw(img.copy(), res, self.pipe.camera, cmd)
         if show:
+            cv2.putText(vis, f"mode: {self.cfg.target_mode}  (G = switch, Q = close window)", (8, 22),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2, cv2.LINE_AA)
             cv2.imshow("facetrack", vis)
-            cv2.waitKey(1)
+            key = cv2.waitKey(1) & 0xFF
+            if key in (ord("g"), ord("G")):
+                from facetrack.pipeline import TARGET_MODES
+                i = TARGET_MODES.index(self.cfg.target_mode)
+                self.cfg.target_mode = TARGET_MODES[(i + 1) % len(TARGET_MODES)]
+                self.get_logger().info(f"target mode: {self.cfg.target_mode}")
+            elif key in (ord("q"), ord("Q")):
+                cv2.destroyAllWindows()
+                self.set_parameters([rclpy.parameter.Parameter("show_window", value=False)])
         if not p("publish_debug_image").value:
             return
         sc = p("debug_scale").value

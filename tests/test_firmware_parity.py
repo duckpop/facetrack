@@ -137,3 +137,15 @@ def test_sketch_method2_from_flight_controller(built):
     assert d["method2_ground_m"] == pytest.approx(est.distance_m, rel=1e-3)
     assert d["ground_distance_m"] == pytest.approx(g, rel=1e-3)
     assert "body_height" in d["cues"] and d["method1_size_m"] > 0
+
+
+def test_sketch_group_mode_matches_python(built):
+    script = "S MODE GROUP\nB 40 100 20 20 90 0 70 100 20 20 90 0 150 60 30 40 90 0\n"
+    d = _run_sim(built, "sim_face", script)[-1]
+    assert d["target"] == "group" and d["group_count"] == 3
+    cam = CameraModel.from_fov(640, 480, dfov_deg=62).for_model_input(192, 192)
+    from facetrack.types import BBox as B
+    ub = B.from_center(40, 100, 20, 20).union(B.from_center(70, 100, 20, 20)).union(B.from_center(150, 60, 30, 40))
+    a = aim_at(cam, ub.center)
+    assert d["yaw_deg"] == pytest.approx(a.yaw_deg, abs=2e-3)
+    assert d["pitch_deg"] == pytest.approx(a.pitch_deg, abs=2e-3)

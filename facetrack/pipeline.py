@@ -174,13 +174,11 @@ class FaceTrackPipeline:
 
         group = None
         if faces:
-            cx = sum(f.bbox.center[0] for f in faces) / len(faces)
-            cy = sum(f.bbox.center[1] for f in faces) / len(faces)
             ub = faces[0].bbox
             for f in faces[1:]:
                 ub = ub.union(f.bbox)
             ds = [f.distance_m for f in faces if f.distance_m is not None]
-            group = GroupResult(len(faces), ub, aim_at(cam, (cx, cy)), sum(ds) / len(ds) if ds else None)
+            group = GroupResult(len(faces), ub, aim_at(cam, ub.center), sum(ds) / len(ds) if ds else None)
 
         def mean(xs):
             xs = [x for x in xs if x is not None]
