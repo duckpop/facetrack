@@ -99,3 +99,70 @@ def result_json(res, cmd=None) -> str:
         out["cmd"] = {"valid": cmd.valid, "yaw_rate_dps": r(cmd.yaw_rate_dps),
                       "pitch_rate_dps": r(cmd.pitch_rate_dps), "forward_mps": r(cmd.forward_mps)}
     return json.dumps(out, ensure_ascii=False)
+
+
+# ------------------------------------------------------------------ outputs
+CSV_FIELDS = ["t", "n_faces", "target", "distance_m", "yaw_deg", "pitch_deg", "offset_x_px", "offset_y_px",
+              "dist_method1", "dist1_m", "dist_method2", "dist2_m",
+              "cmd_valid", "yaw_rate_dps", "pitch_rate_dps", "forward_mps"]
+
+
+def add_output_args(ap: argparse.ArgumentParser) -> None:
+    g = ap.add_argument_group("outputs")
+    g.add_argument("--json", action="store_true", help="print one JSON line per frame to stdout")
+    g.add_argument("--csv", help="log one row per frame to this CSV file (open in Excel / plot later)")
+    g.add_argument("--udp", help="send each frame's JSON line to HOST:PORT over UDP (e.g. 127.0.0.1:5005)")
+
+
+def csv_row(res, cmd=None) -> list:
+    t = res.target
+    sel = None
+    if res.target_kind.startswith("face:"):
+        tid = int(res.target_kind.split(":")[1])
+        sel = next((f for f in res.faces if f.track_id == tid), None)
+    ests = (sel.distances if sel else [])[:2] + [None, None]
+    def r(x):
+        return "" if x is None else (round(x, 4) if isinstance(x, float) else x)
+    return [r(res.timestamp), len(res.faces), res.target_kind, r(res.target_distance_m),
+            r(t.yaw_deg if t else None), r(t.pitch_deg if t else None),
+            r(t.offset_px[0] if t else None), r(t.offset_px[1] if t else None),
+            ests[0].method if ests[0] else "", r(ests[0].distance_m if ests[0] else None),
+            ests[1].method if ests[1] else "", r(ests[1].distance_m if ests[1] else None),
+            int(cmd.valid) if cmd else "", r(cmd.yaw_rate_dps if cmd else None),
+            r(cmd.pitch_rate_dps if cmd else None), r(cmd.forward_mps if cmd else None)]
+
+
+class Outputs:
+    """Sends each frame to stdout (JSON), a CSV file and/or a UDP socket."""
+
+    def __init__(self, a):
+        import csv
+        import socket
+        self.json = a.json
+        self.csv_file = self.csv = None
+        if a.csv:
+            self.csv_file = open(a.csv, "w", newline="")
+            self.csv = csv.writer(self.csv_file)
+            self.csv.writerow(CSV_FIELDS)
+        self.udp = None
+        if a.udp:
+            host, port = a.udp.rsplit(":", 1)
+            self.udp = (socket.socket(socket.AF_INET, socket.SOCK_DGRAM), (host, int(port)))
+
+    def emit(self, res, cmd=None) -> None:
+        line = result_json(res, cmd)
+        if self.json:
+            print(line, flush=True)
+        if self.udp:
+            sock, addr = self.udp
+            try:
+                sock.sendto(line.encode(), addr)
+            except OSError:
+                pass
+        if self.csv:
+            self.csv.writerow(csv_row(res, cmd))
+            self.csv_file.flush()
+
+    def close(self) -> None:
+        if self.csv_file:
+            self.csv_file.close()

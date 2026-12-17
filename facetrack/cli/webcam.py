@@ -3,6 +3,7 @@
     python -m facetrack.cli.webcam                      # default webcam, generic FOV
     python -m facetrack.cli.webcam --dfov 78 --persons  # your lens's FOV + body detector
     python -m facetrack.cli.webcam --calib cam.json --json
+    python -m facetrack.cli.webcam --csv run1.csv --udp 127.0.0.1:5005   # log + stream to another program
     python -m facetrack.cli.webcam --known-distance 1.0 # stand 1 m away, press K to self-calibrate
 
 Keys:  q quit | g cycle target mode | k calibrate focal length from your face at
@@ -22,7 +23,7 @@ from ..control import AimController
 from ..detectors import make_detector
 from ..draw import draw
 from ..pipeline import TARGET_MODES, FaceTrackPipeline
-from .common import (add_camera_args, add_pipeline_args, camera_from_args,
+from .common import (Outputs, add_camera_args, add_output_args, add_pipeline_args, camera_from_args,
                      control_config_from_args, pipeline_config_from_args, result_json)
 
 
@@ -34,13 +35,13 @@ def main(argv=None) -> int:
     ap.add_argument("--detector", default="auto", choices=["auto", "yunet", "haar"])
     ap.add_argument("--yunet-model", help="path to face_detection_yunet_2023mar.onnx")
     ap.add_argument("--persons", action="store_true", help="also run the HOG person detector (body-height distance)")
-    ap.add_argument("--json", action="store_true", help="print one JSON line per frame to stdout")
     ap.add_argument("--headless", action="store_true", help="no window")
     ap.add_argument("--known-distance", type=float, help="metres, for the K self-calibration key")
     ap.add_argument("--max-frames", type=int, default=0)
     ap.add_argument("--save", help="write the annotated frame(s) here (image path, or video .mp4/.avi)")
     add_camera_args(ap)
     add_pipeline_args(ap)
+    add_output_args(ap)
     a = ap.parse_args(argv)
 
     is_image = a.source.lower().endswith((".jpg", ".jpeg", ".png", ".bmp"))
@@ -78,12 +79,12 @@ def main(argv=None) -> int:
     ctl = AimController(control_config_from_args(a))
 
     n, t0, frame, writer = 0, time.time(), frame0, None
+    outs = Outputs(a)
     while True:
         now = time.time() - t0
         res = pipe.process(detect(frame), now)
         cmd = ctl.update(res.target, res.target_distance_m, now)
-        if a.json:
-            print(result_json(res, cmd), flush=True)
+        outs.emit(res, cmd)
         if a.save or not a.headless:
             vis = draw(frame.copy(), res, pipe.camera, cmd)
             cv2.putText(vis, f"mode {pipe.cfg.target_mode} | HFOV {pipe.camera.hfov_deg:.0f}", (8, 18),
@@ -131,6 +132,7 @@ def main(argv=None) -> int:
         cap.release()
     if writer is not None:
         writer.release()
+    outs.close()
     if not a.headless:
         cv2.destroyAllWindows()
     return 0

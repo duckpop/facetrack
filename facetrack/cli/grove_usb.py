@@ -26,7 +26,7 @@ from ..camera import CameraModel
 from ..control import AimController
 from ..pipeline import FaceTrackPipeline
 from ..sscma import SSCMASerial, parse_invoke
-from .common import (add_camera_args, add_pipeline_args, camera_from_args,
+from .common import (Outputs, add_camera_args, add_output_args, add_pipeline_args, camera_from_args,
                      control_config_from_args, pipeline_config_from_args, result_json)
 
 LABELS = {
@@ -48,6 +48,7 @@ def main(argv=None) -> int:
     ap.add_argument("--save-frames", help="directory to save preview JPEGs (for calibrate --images)")
     add_camera_args(ap)
     add_pipeline_args(ap)
+    add_output_args(ap)
     ap.set_defaults(preset="grove_vai_v2_ov5647_62")
     a = ap.parse_args(argv)
 
@@ -70,6 +71,8 @@ def main(argv=None) -> int:
     dev.start(with_image=a.image or bool(a.save_frames))
     print(f"[facetrack] Grove model coords {mw}x{mh}, HFOV {cam.hfov_deg:.1f}°", file=sys.stderr)
     t0, n = time.time(), 0
+    a.json = True  # this tool always prints JSON
+    outs = Outputs(a)
     try:
         while True:
             for ev in dev.read_events():
@@ -92,7 +95,7 @@ def main(argv=None) -> int:
                 now = time.time() - t0
                 res = pipe.process(dets, now)
                 cmd = ctl.update(res.target, res.target_distance_m, now)
-                print(result_json(res, cmd), flush=True)
+                outs.emit(res, cmd)
                 if frame is not None:
                     cv2.imshow("grove", cv2.resize(draw(frame, res, pipe.camera, cmd), None, fx=2, fy=2))
                     if cv2.waitKey(1) & 0xFF == ord("q"):
@@ -102,6 +105,7 @@ def main(argv=None) -> int:
         pass
     finally:
         dev.stop()
+        outs.close()
     return 0
 
 

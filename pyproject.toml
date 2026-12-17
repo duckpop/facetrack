@@ -20,6 +20,7 @@ facetrack-webcam = "facetrack.cli.webcam:main"
 facetrack-calibrate = "facetrack.cli.calibrate:main"
 facetrack-grove = "facetrack.cli.grove_usb:main"
 facetrack-download-models = "facetrack.cli.download_models:main"
+facetrack-serial-log = "facetrack.cli.serial_log:main"
 
 [tool.setuptools.packages.find]
 include = ["facetrack*"]

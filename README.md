@@ -84,6 +84,17 @@ Webcams don't report their lens FOV to the computer, so no program can read it a
  "cmd": {"valid": true, "yaw_rate_dps": -3.2, "pitch_rate_dps": 8.7, "forward_mps": 0.0}}
 ```
 
+### Easy formats for testing and flying
+
+| Flag / tool | What you get |
+|---|---|
+| `--json` | one JSON line per frame on stdout (above) |
+| `--csv run1.csv` | one row per frame: `t, n_faces, target, distance_m, yaw_deg, pitch_deg, offset_x_px, offset_y_px, dist_method1, dist1_m, dist_method2, dist2_m, cmd_valid, yaw_rate_dps, pitch_rate_dps, forward_mps` (open in Excel or plot it) |
+| `--udp 127.0.0.1:5005` | the same JSON line sent over UDP to any program or ground station (`examples/udp_listen.py` is a receiver to copy) |
+| `facetrack-serial-log --port COM5 --csv flight1.csv` | logs the ESP32's USB output to the same kind of CSV, and can forward it with `--udp` |
+
+All of these work with `facetrack-webcam` and `facetrack-grove`. Distances are in metres from the camera to the face, angles are in degrees, and empty or `null` means "no target / can't tell".
+
 Signs: **yaw + = turn right, pitch + = tilt up**. `offset_px` is from the principal point, with +x right and +y down.
 
 ### Use it from your own code

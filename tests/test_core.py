@@ -273,3 +273,17 @@ def test_iter_json_objects_handles_noise_and_partials():
     objs = list(iter_json_objects(buf))
     assert [o for o, _ in objs] == [{"a": 1}, {"b": "x}y"}]
     assert buf[objs[-1][1]:].strip().startswith('{"c"')
+
+
+def test_csv_row_matches_header():
+    from facetrack.cli.common import CSV_FIELDS, csv_row
+    cam = CameraModel.from_fov(1280, 720, hfov_deg=70)
+    pipe = FaceTrackPipeline(cam)
+    res = run(pipe, [[synth_face(cam, 0.3, 0, 2.0)]] * 3)
+    cmd = AimController().update(res.target, res.target_distance_m, 0.1)
+    row = dict(zip(CSV_FIELDS, csv_row(res, cmd)))
+    assert len(csv_row(res, cmd)) == len(CSV_FIELDS)
+    assert row["dist_method1"] == "ipd" and row["dist_method2"] == "face_width"
+    assert row["distance_m"] == pytest.approx(2.02, rel=0.03) and row["yaw_deg"] > 0
+    empty = pipe.process([], 1.0)
+    assert dict(zip(CSV_FIELDS, csv_row(empty)))["distance_m"] == ""
