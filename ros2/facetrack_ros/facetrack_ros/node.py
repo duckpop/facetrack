@@ -236,23 +236,13 @@ class FaceTrackNode(Node):
         import cv2
         p = lambda n: self.get_parameter(n).value  # noqa: E731
         dev = str(p("device"))
-        self.cap = cv2.VideoCapture(int(dev) if dev.isdigit() else dev)
-        if not self.cap.isOpened():
-            raise RuntimeError(f"cannot open camera {dev} (is another app using it?)")
-        self.is_file = not dev.isdigit() and not dev.startswith("/dev/")
-        if not self.is_file:
-            # MJPG lets most USB/laptop webcams do 720p at 30 fps (raw YUYV is often 5-10 fps)
-            self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
-            self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-        self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, p("width"))
-        self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, p("height"))
-        self.cap.set(cv2.CAP_PROP_FPS, p("fps"))
-        ok, frame = self.cap.read()
-        if not ok:
-            raise RuntimeError("camera returned no frames")
+        from .capture import open_camera
+        self.cap, frame, how = open_camera(dev, p("width"), p("height"), p("fps"),
+                                           log=self.get_logger().warning)
+        self.is_file = how == "file"
         h, w = frame.shape[:2]
         self.webcam_cam = camera_from_params(self, w, h)
-        self.get_logger().info(f"webcam {dev}: {w}x{h} @ {self.cap.get(cv2.CAP_PROP_FPS):.0f} fps reported, "
+        self.get_logger().info(f"webcam {dev} ({how}): {w}x{h} @ {self.cap.get(cv2.CAP_PROP_FPS):.0f} fps reported, "
                                f"HFOV {self.webcam_cam.hfov_deg:.1f} deg ({self.webcam_cam.name})")
         self._frame, self._frame_id, self._done_id = frame, 1, 0
         self._lock = threading.Lock()

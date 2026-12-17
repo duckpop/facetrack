@@ -62,23 +62,16 @@ class WebcamNode(Node):
         self.declare_parameter("frame_id", "camera")
         declare_camera_params(self)
         dev = str(self.get_parameter("device").value)
-        self.cap = cv2.VideoCapture(int(dev) if dev.isdigit() else dev)
-        if not self.cap.isOpened():
-            raise RuntimeError(f"cannot open camera {dev}")
-        self.is_file = not dev.isdigit() and not dev.startswith("/dev/")
-        if not self.is_file:
-            self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))  # 720p30 on most webcams
-            self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-        self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.get_parameter("width").value)
-        self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.get_parameter("height").value)
-        ok, frame = self.cap.read()
-        if not ok:
-            raise RuntimeError("camera returned no frames")
+        from .capture import open_camera
+        self.cap, frame, how = open_camera(dev, self.get_parameter("width").value,
+                                           self.get_parameter("height").value, self.get_parameter("fps").value,
+                                           log=self.get_logger().warning)
+        self.is_file = how == "file"
         h, w = frame.shape[:2]
         self.cam = camera_from_params(self, w, h)
         self.frame_id = self.get_parameter("frame_id").value
         self.info = camera_info_msg(self.cam, self.frame_id)
-        self.get_logger().info(f"camera {dev}: {w}x{h}, fx={self.cam.fx:.1f}, HFOV {self.cam.hfov_deg:.1f} deg "
+        self.get_logger().info(f"camera {dev} ({how}): {w}x{h}, fx={self.cam.fx:.1f}, HFOV {self.cam.hfov_deg:.1f} deg "
                                f"({self.cam.name})")
         self.pub_img = self.create_publisher(Image, "image_raw", 2)
         self.pub_info = self.create_publisher(CameraInfo, "camera_info", 2)
