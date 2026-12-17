@@ -1,6 +1,7 @@
 """Start facetrack in one command.
 
-  ros2 launch facetrack_ros facetrack.launch.py                         # laptop webcam
+  ros2 launch facetrack_ros facetrack.launch.py                         # laptop webcam + live window
+  ros2 launch facetrack_ros facetrack.launch.py input:=camera_node      # webcam as a separate node publishing /camera/image_raw
   ros2 launch facetrack_ros facetrack.launch.py dfov_deg:=78 persons:=true
   ros2 launch facetrack_ros facetrack.launch.py input:=grove grove_port:=/dev/ttyACM0
   ros2 launch facetrack_ros facetrack.launch.py input:=topic image:=/camera/image_raw camera_info:=/camera/camera_info
@@ -14,7 +15,10 @@ from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
 ARGS = {
-    "input": ("webcam", "webcam | grove | topic"),
+    "input": ("webcam", "webcam (read inside facetrack, fastest) | camera_node | grove | topic"),
+    "show_window": ("true", "open a live OpenCV window with boxes/angles/distances"),
+    "fps": ("30.0", "webcam frame rate"),
+    "detect_width": ("640", "detector input width (smaller = faster); 0 = full resolution"),
     "device": ("0", "webcam index or /dev/videoN or a video file"),
     "width": ("1280", "requested webcam width"),
     "height": ("720", "requested webcam height"),
@@ -45,7 +49,9 @@ def _nodes(context):
                   "focal_mm": float(a["focal_mm"]), "sensor_w_mm": float(a["sensor_w_mm"])}
     mode = a["input"]
     params = dict(cam_params,
-                  input="grove" if mode == "grove" else "image",
+                  input={"grove": "grove", "webcam": "webcam"}.get(mode, "image"),
+                  device=a["device"], width=int(a["width"]), height=int(a["height"]), fps=float(a["fps"]),
+                  show_window=a["show_window"].lower() == "true", detect_width=int(a["detect_width"]),
                   detector=a["detector"], persons=a["persons"].lower() == "true",
                   target_mode=a["target_mode"], cam_height_m=float(a["cam_height_m"]),
                   cam_tilt_deg=float(a["cam_tilt_deg"]), mount_tilt_deg=float(a["mount_tilt_deg"]),
@@ -53,12 +59,12 @@ def _nodes(context):
                   hold_distance_m=float(a["hold_distance_m"]))
     image, info = a["image"], a["camera_info"]
     nodes = []
-    if mode == "webcam":
+    if mode == "camera_node":
         image, info = "/camera/image_raw", "/camera/camera_info"
         nodes.append(Node(package="facetrack_ros", executable="webcam_node", name="webcam", namespace="camera",
                           output="screen",
                           parameters=[dict(cam_params, device=a["device"], width=int(a["width"]),
-                                           height=int(a["height"]))]))
+                                           height=int(a["height"]), fps=float(a["fps"]))]))
     nodes.append(Node(package="facetrack_ros", executable="facetrack_node", name="facetrack", output="screen",
                       parameters=[params],
                       remappings=[("image", image), ("camera_info", info), ("vehicle_pose", a["vehicle_pose"])]))

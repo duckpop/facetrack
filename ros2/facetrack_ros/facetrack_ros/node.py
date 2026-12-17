@@ -1,6 +1,8 @@
 """facetrack ROS 2 node: faces -> distance (2 methods) + aim angles + rate command.
 
 Input (parameter ``input``):
+  webcam read the camera directly inside this node (``device``, ``width``, ``height``):
+         lowest latency, always processes the newest frame
   image  subscribe to ``image`` (sensor_msgs/Image) and ``camera_info``; detection
          runs here with OpenCV (YuNet / Haar, optional HOG bodies)
   grove  read a Seeed Grove Vision AI V2 over USB serial; detection runs on the
@@ -23,19 +25,25 @@ Publishes (all under facetrack/):
   distance     geometry_msgs/Vector3Stamped  x = best distance, y = method 1 (size), z = method 2 (ground); NaN = n/a
   cmd          geometry_msgs/Twist           angular.z yaw rate rad/s (+ = LEFT, REP-103),
                                              angular.y pitch rate rad/s (+ = nose/camera DOWN), linear.x m/s
-  debug_image  sensor_msgs/Image             annotated frame (image input only)
+  debug_image  sensor_msgs/Image             annotated frame, scaled by debug_scale (webcam/image input)
+  debug_image/compressed  sensor_msgs/CompressedImage  same, JPEG (much lighter for rqt_image_view)
+
+Parameter ``show_window`` (webcam/image input) opens an OpenCV window with the
+annotated live view: no ROS image transport involved.
 """
 
 from __future__ import annotations
 
 import math
+import threading
 import time
 
 import rclpy
 from geometry_msgs.msg import PoseStamped, Twist, Vector3, Vector3Stamped
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
-from sensor_msgs.msg import CameraInfo, Image, Range
+from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy
+from sensor_msgs.msg import CameraInfo, CompressedImage, Image, Range
 from std_msgs.msg import String
 
 from facetrack import AimController, CameraModel, ControlConfig, FaceTrackPipeline, PipelineConfig
@@ -77,6 +85,14 @@ class FaceTrackNode(Node):
         d("cam_roll_deg", 0.0)
         d("mount_tilt_deg", 0.0)
         d("publish_debug_image", True)
+        d("debug_scale", 0.5)             # shrink the debug image (raw 720p images are heavy on DDS)
+        d("show_window", False)           # OpenCV window with the live annotated view
+        d("image_qos", "reliable")        # reliable | best_effort  (must match the camera publisher)
+        d("detect_width", 640)            # run the detector on a frame this wide (faster); 0 = full size
+        d("device", "0")                  # input:=webcam
+        d("width", 1280)
+        d("height", 720)
+        d("fps", 30.0)
         d("grove_port", "/dev/ttyACM0")
         d("grove_model", "face")          # face | person | pose | coco
         d("grove_size", "240x240")
@@ -102,7 +118,9 @@ class FaceTrackNode(Node):
         self.pub_aim = pub(Vector3Stamped, "facetrack/aim", 10)
         self.pub_dist = pub(Vector3Stamped, "facetrack/distance", 10)
         self.pub_cmd = pub(Twist, "facetrack/cmd", 10)
-        self.pub_dbg = pub(Image, "facetrack/debug_image", 2)
+        self.pub_dbg = pub(Image, "facetrack/debug_image", 1)
+        self.pub_dbg_c = pub(CompressedImage, "facetrack/debug_image/compressed", 1)
+        self.stats = {"n": 0, "det_ms": 0.0, "t0": time.monotonic()}
 
         sub = self.create_subscription
         sub(PoseStamped, "vehicle_pose", self.on_vehicle_pose, qos_profile_sensor_data)
@@ -111,14 +129,24 @@ class FaceTrackNode(Node):
         sub(Vector3, "camera_pose", lambda m: self._set("cam_pose", CameraPose(m.x, m.y, m.z)), 10)
 
         self.mode = p("input")
-        if self.mode == "image":
+        if self.mode in ("image", "webcam"):
             from facetrack.detectors import make_detector
             self.detect = make_detector(p("detector"), p("persons"), p("yunet_model") or None)
             aspect = getattr(self.detect, "face_box_aspect", None)
             if aspect:
                 cfg.distance.face_height_m = cfg.distance.face_width_m * aspect
-            sub(Image, "image", self.on_image, qos_profile_sensor_data)
+        if self.mode == "image":
+            # Keep only the newest frame: if detection is slower than the camera we skip
+            # frames instead of falling behind.  Reliable by default: big raw images are
+            # split into many network fragments, and a best-effort reader drops the whole
+            # frame when any fragment is lost (it can end up receiving almost nothing).
+            rel = (ReliabilityPolicy.BEST_EFFORT if p("image_qos") == "best_effort"
+                   else ReliabilityPolicy.RELIABLE)
+            latest_only = QoSProfile(depth=1, reliability=rel, history=HistoryPolicy.KEEP_LAST)
+            sub(Image, "image", self.on_image, latest_only)
             sub(CameraInfo, "camera_info", self.on_info, qos_profile_sensor_data)
+        elif self.mode == "webcam":
+            self._open_webcam()
         elif self.mode == "grove":
             from facetrack.cli.grove_usb import LABELS
             from facetrack.sscma import SSCMASerial
@@ -132,8 +160,8 @@ class FaceTrackNode(Node):
             self.create_timer(0.01, self.on_grove)
             self.get_logger().info(f"Grove Vision AI V2 on {p('grove_port')}, model coords {mw}x{mh}, "
                                    f"HFOV {self.grove_cam.hfov_deg:.1f} deg")
-        else:
-            raise ValueError("input must be 'image' or 'grove'")
+        elif self.mode != "image":
+            raise ValueError("input must be 'webcam', 'image' or 'grove'")
 
     # ------------------------------------------------------------ live inputs
     def _set(self, k, val):
@@ -202,10 +230,126 @@ class FaceTrackNode(Node):
             self.get_logger().error(str(e), throttle_duration_sec=5.0)
             return
         h, w = img.shape[:2]
-        res, cmd = self._run(self._camera(w, h), self.detect(img), msg.header)
-        if self.get_parameter("publish_debug_image").value and self.pub_dbg.get_subscription_count() > 0:
-            from facetrack.draw import draw
-            self.pub_dbg.publish(from_bgr(draw(img, res, self.pipe.camera, cmd), msg.header))
+        self._process_frame(img, self._camera(w, h), msg.header)
+
+    def _open_webcam(self):
+        import cv2
+        p = lambda n: self.get_parameter(n).value  # noqa: E731
+        dev = str(p("device"))
+        self.cap = cv2.VideoCapture(int(dev) if dev.isdigit() else dev)
+        if not self.cap.isOpened():
+            raise RuntimeError(f"cannot open camera {dev} (is another app using it?)")
+        self.is_file = not dev.isdigit() and not dev.startswith("/dev/")
+        if not self.is_file:
+            # MJPG lets most USB/laptop webcams do 720p at 30 fps (raw YUYV is often 5-10 fps)
+            self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+            self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, p("width"))
+        self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, p("height"))
+        self.cap.set(cv2.CAP_PROP_FPS, p("fps"))
+        ok, frame = self.cap.read()
+        if not ok:
+            raise RuntimeError("camera returned no frames")
+        h, w = frame.shape[:2]
+        self.webcam_cam = camera_from_params(self, w, h)
+        self.get_logger().info(f"webcam {dev}: {w}x{h} @ {self.cap.get(cv2.CAP_PROP_FPS):.0f} fps reported, "
+                               f"HFOV {self.webcam_cam.hfov_deg:.1f} deg ({self.webcam_cam.name})")
+        self._frame, self._frame_id, self._done_id = frame, 1, 0
+        self._lock = threading.Lock()
+        self._running = True
+        threading.Thread(target=self._grab_loop, daemon=True).start()
+        self.create_timer(1.0 / max(1.0, p("fps")), self._on_webcam_tick)
+
+    def _grab_loop(self):
+        """Read frames as fast as the camera delivers them; keep only the newest."""
+        import cv2
+        period = 1.0 / max(1.0, self.get_parameter("fps").value)
+        while self._running:
+            ok, frame = self.cap.read()
+            if not ok and self.is_file:
+                self.cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                continue
+            if not ok:
+                time.sleep(0.01)
+                continue
+            with self._lock:
+                self._frame, self._frame_id = frame, self._frame_id + 1
+            if self.is_file:
+                time.sleep(period)  # play files at real speed
+
+    def _on_webcam_tick(self):
+        with self._lock:
+            if self._frame_id == self._done_id:
+                return
+            frame, self._done_id = self._frame, self._frame_id
+        from std_msgs.msg import Header
+        hdr = Header()
+        hdr.stamp = self.get_clock().now().to_msg()
+        hdr.frame_id = "camera"
+        self._process_frame(frame, self.webcam_cam, hdr)
+
+    def _detect(self, img):
+        import cv2
+        dw = self.get_parameter("detect_width").value
+        h, w = img.shape[:2]
+        if not dw or w <= dw:
+            return self.detect(img)
+        s = dw / w
+        dets = self.detect(cv2.resize(img, (dw, int(round(h * s))), interpolation=cv2.INTER_AREA))
+        k = 1.0 / s
+        for d in dets:
+            d.bbox = d.bbox.scaled(k, k)
+            d.landmarks = {n: (x * k, y * k) for n, (x, y) in d.landmarks.items()}
+        return dets
+
+    def _process_frame(self, img, cam, header):
+        t0 = time.monotonic()
+        dets = self._detect(img)
+        self.stats["det_ms"] += (time.monotonic() - t0) * 1000
+        res, cmd = self._run(cam, dets, header)
+        self._debug_outputs(img, res, cmd, header)
+        st = self.stats
+        st["n"] += 1
+        el = time.monotonic() - st["t0"]
+        if el >= 5.0:
+            self.get_logger().info(f"processing {st['n'] / el:.1f} fps, detector {st['det_ms'] / st['n']:.0f} ms/frame")
+            self.stats = {"n": 0, "det_ms": 0.0, "t0": time.monotonic()}
+
+    def _has_display(self):
+        import os
+        if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+            if not getattr(self, "_warned_display", False):
+                self.get_logger().warning("show_window: no display found, window disabled")
+                self._warned_display = True
+            return False
+        return True
+
+    def _debug_outputs(self, img, res, cmd, header):
+        p = self.get_parameter
+        want_raw = self.pub_dbg.get_subscription_count() > 0
+        want_jpg = self.pub_dbg_c.get_subscription_count() > 0
+        show = p("show_window").value and self._has_display()
+        if not (show or (p("publish_debug_image").value and (want_raw or want_jpg))):
+            return
+        import cv2
+        from facetrack.draw import draw
+        vis = draw(img.copy(), res, self.pipe.camera, cmd)
+        if show:
+            cv2.imshow("facetrack", vis)
+            cv2.waitKey(1)
+        if not p("publish_debug_image").value:
+            return
+        sc = p("debug_scale").value
+        if 0 < sc < 1:
+            vis = cv2.resize(vis, None, fx=sc, fy=sc, interpolation=cv2.INTER_AREA)
+        if want_raw:
+            self.pub_dbg.publish(from_bgr(vis, header))
+        if want_jpg:
+            ok, buf = cv2.imencode(".jpg", vis, [cv2.IMWRITE_JPEG_QUALITY, 80])
+            if ok:
+                cm = CompressedImage()
+                cm.header, cm.format, cm.data = header, "jpeg", buf.tobytes()
+                self.pub_dbg_c.publish(cm)
 
     # ------------------------------------------------------------------ grove
     def on_grove(self):
@@ -249,6 +393,10 @@ class FaceTrackNode(Node):
     def destroy_node(self):
         if getattr(self, "dev", None) is not None:
             self.dev.stop()
+        if getattr(self, "cap", None) is not None:
+            self._running = False
+            time.sleep(0.05)
+            self.cap.release()
         super().destroy_node()
 
 

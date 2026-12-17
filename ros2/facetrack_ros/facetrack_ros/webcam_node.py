@@ -62,10 +62,13 @@ class WebcamNode(Node):
         self.declare_parameter("frame_id", "camera")
         declare_camera_params(self)
         dev = str(self.get_parameter("device").value)
-        self.is_file = not dev.isdigit() and not dev.startswith("/dev/")
         self.cap = cv2.VideoCapture(int(dev) if dev.isdigit() else dev)
         if not self.cap.isOpened():
             raise RuntimeError(f"cannot open camera {dev}")
+        self.is_file = not dev.isdigit() and not dev.startswith("/dev/")
+        if not self.is_file:
+            self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))  # 720p30 on most webcams
+            self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
         self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.get_parameter("width").value)
         self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.get_parameter("height").value)
         ok, frame = self.cap.read()

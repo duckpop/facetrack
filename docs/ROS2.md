@@ -42,11 +42,14 @@ Each new terminal needs `source ~/ros2_ws/install/setup.bash` (or add it to `~/.
 
 ## 3. Run it
 
-**Laptop webcam** (starts a camera node and the facetrack node):
+**Laptop webcam.** The camera is read inside the facetrack node, so only the newest frame is processed, and a live window opens:
 
 ```bash
 ros2 launch facetrack_ros facetrack.launch.py
 ```
+
+The node logs `processing N fps, detector M ms/frame` every 5 s. Use `show_window:=false` to turn the window off.
+Use `input:=camera_node` to run the webcam as a separate node that publishes `/camera/image_raw` for other nodes.
 
 Useful options (add any of them to the line above):
 
@@ -55,7 +58,8 @@ Useful options (add any of them to the line above):
 | `dfov_deg:=78` / `hfov_deg:=62` | your camera's field of view (from its spec sheet) |
 | `calib:=/path/camera.json` | a checkerboard calibration (`facetrack-calibrate`, see README), the most accurate option |
 | `device:=1` or `device:=/dev/video2` | a different camera, or `device:=clip.mp4` to test on a video (it loops) |
-| `persons:=true` | also detect bodies: adds the body-height cue and lets method 2 see the feet (slower) |
+| `persons:=true` | also detect bodies: adds the body-height cue and lets method 2 see the feet (**much** slower, a few fps) |
+| `detect_width:=480` | run the detector on a smaller copy of the frame (default 640): faster, but finds fewer far-away faces |
 | `cam_height_m:=1.1 cam_tilt_deg:=10` | camera height and tilt, which turns on **method 2** (ground plane) |
 | `target_mode:=group` | aim at the middle of everyone, instead of following one person |
 
@@ -81,7 +85,7 @@ In a second terminal (after `source ~/ros2_ws/install/setup.bash`):
 ros2 topic echo /facetrack/distance     # x = best distance, y = method 1 (size), z = method 2 (ground), metres
 ros2 topic echo /facetrack/aim          # x = yaw deg (+ right), y = pitch deg (+ up), z = distance m
 ros2 topic echo /facetrack/result --field data    # full JSON, same as the laptop app
-ros2 run rqt_image_view rqt_image_view /facetrack/debug_image   # video with boxes, angles, distances
+ros2 run rqt_image_view rqt_image_view /facetrack/debug_image   # half-size video with boxes, angles, distances
 ```
 
 A value of `.nan` means "not available". For example, method 2 shows `.nan` until you give a camera height.
