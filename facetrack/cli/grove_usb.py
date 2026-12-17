@@ -26,7 +26,7 @@ from ..camera import CameraModel
 from ..control import AimController
 from ..pipeline import FaceTrackPipeline
 from ..sscma import SSCMASerial, parse_invoke
-from .common import (Outputs, add_camera_args, add_output_args, add_pipeline_args, camera_from_args,
+from .common import (Outputs, add_camera_args, add_output_args, current_pose, make_flight_link, add_pipeline_args, camera_from_args,
                      control_config_from_args, pipeline_config_from_args, result_json)
 
 LABELS = {
@@ -73,6 +73,7 @@ def main(argv=None) -> int:
     t0, n = time.time(), 0
     a.json = True  # this tool always prints JSON
     outs = Outputs(a)
+    link = make_flight_link(a)
     try:
         while True:
             for ev in dev.read_events():
@@ -93,9 +94,10 @@ def main(argv=None) -> int:
                 if res_wh and res_wh != (pipe.camera.width, pipe.camera.height):
                     pipe.set_camera(camera_from_args(a, *res_wh))
                 now = time.time() - t0
-                res = pipe.process(dets, now)
+                pose, rng = current_pose(a, pipe.cfg, link)
+                res = pipe.process(dets, now, pose, rng)
                 cmd = ctl.update(res.target, res.target_distance_m, now)
-                outs.emit(res, cmd)
+                outs.emit(res, cmd, pose)
                 if frame is not None:
                     cv2.imshow("grove", cv2.resize(draw(frame, res, pipe.camera, cmd), None, fx=2, fy=2))
                     if cv2.waitKey(1) & 0xFF == ord("q"):

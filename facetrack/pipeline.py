@@ -16,7 +16,8 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
 from .camera import CameraModel
-from .geometry import DistanceConfig, aim_at, estimate_distances, fuse, pick_two
+from .geometry import (CameraPose, DistanceConfig, aim_at, combine, estimate_distances, fuse,
+                       ground_plane_distance, rangefinder_distance)
 from .tracker import Tracker, TrackerConfig
 from .types import BBox, Detection, FaceResult, FrameResult, GroupResult, Point
 
@@ -31,7 +32,9 @@ class PipelineConfig:
     min_face_score: float = 0.5
     min_person_score: float = 0.4
     guess_face_from_person: bool = True   # with a body-only detector, guess where the head is
-    report_all_methods: bool = False      # False: keep the best two distance methods per face
+    # Default camera pose for method 2 (ground plane).  Overridden per frame by
+    # process(..., pose=...) when the flight controller supplies height/tilt.
+    default_pose: Optional[CameraPose] = None
 
 
 @dataclass
@@ -133,23 +136,39 @@ class FaceTrackPipeline:
         self.locked_id = track_id
 
     # ------------------------------------------------------------------ main
-    def process(self, detections: List[Detection], timestamp: float = 0.0) -> FrameResult:
+    def process(
+        self,
+        detections: List[Detection],
+        timestamp: float = 0.0,
+        pose: Optional[CameraPose] = None,
+        rangefinder_m: Optional[float] = None,
+    ) -> FrameResult:
+        """pose: camera height/tilt for method 2 (else cfg.default_pose; None disables it).
+        rangefinder_m: forward rangefinder reading, used when the target is inside its beam."""
         cam, cfg = self.camera, self.cfg
+        pose = pose if pose is not None else cfg.default_pose
         matched = self.tracker.update(self._candidates(detections))
         faces: List[FaceResult] = []
         for track, cand in matched:
             box = track.bbox  # smoothed
-            ests = estimate_distances(
+            aim = aim_at(cam, box.center)
+            size_ests = estimate_distances(
                 cam, None if cand.from_landmarks else box, cand.landmarks, cand.person,
                 cfg.distance, face_is_guess=cand.derived,
             )
-            if not cfg.report_all_methods:
-                ests = pick_two(ests)
-            dist = self.tracker.smooth_distance(track, fuse(ests))
+            ground_est, ground_m = ground_plane_distance(cam, pose, box.center, cand.person, cfg.distance)
+            range_est = rangefinder_distance(aim, rangefinder_m, cfg.distance)
+            sm = self.tracker.smooth_distance
+            d_size = sm(track, fuse(size_ests), "size") if size_ests else None
+            d_ground = sm(track, ground_est.distance_m, "ground") if ground_est else None
+            ground_m = sm(track, ground_m, "ground_h") if ground_m is not None else None
+            dist = sm(track, combine(size_ests, ground_est, range_est), "combined")
             faces.append(FaceResult(
-                track_id=track.id, bbox=box, score=cand.score, aim=aim_at(cam, box.center),
-                distances=ests, distance_m=dist, derived_from_person=cand.derived,
-                person_bbox=cand.person, landmarks=cand.landmarks,
+                track_id=track.id, bbox=box, score=cand.score, aim=aim,
+                distances=size_ests + [e for e in (ground_est, range_est) if e is not None],
+                distance_m=dist, distance_size_m=d_size, distance_ground_m=d_ground,
+                distance_range_m=range_est.distance_m if range_est else None, ground_distance_m=ground_m,
+                derived_from_person=cand.derived, person_bbox=cand.person, landmarks=cand.landmarks,
             ))
         faces.sort(key=lambda f: f.track_id)
 
@@ -163,11 +182,18 @@ class FaceTrackPipeline:
             ds = [f.distance_m for f in faces if f.distance_m is not None]
             group = GroupResult(len(faces), ub, aim_at(cam, (cx, cy)), sum(ds) / len(ds) if ds else None)
 
+        def mean(xs):
+            xs = [x for x in xs if x is not None]
+            return sum(xs) / len(xs) if xs else None
+
         if cfg.target_mode == "group" and group is not None:
             target, kind, tdist = group.aim, "group", group.distance_m
+            tsize, tground = mean(f.distance_size_m for f in faces), mean(f.distance_ground_m for f in faces)
         else:
             sel = self._select(faces)
             target = sel.aim if sel else None
             kind = f"face:{sel.track_id}" if sel else "none"
             tdist = sel.distance_m if sel else None
-        return FrameResult(timestamp, (cam.width, cam.height), faces, group, target, kind, tdist)
+            tsize = sel.distance_size_m if sel else None
+            tground = sel.distance_ground_m if sel else None
+        return FrameResult(timestamp, (cam.width, cam.height), faces, group, target, kind, tdist, tsize, tground)

@@ -4,6 +4,8 @@
 //   K bx by bw bh score  nx ny ns  lx ly ls  rx ry rs     (one pose detection)
 //   S <serial command text>                               (USB serial input)
 //   E                                                     (empty frame)
+//   M <hex bytes>                                         (MAVLink bytes from the flight controller,
+//                                                          then an empty frame)
 // Writes the sketch's USB output to stdout and MAVLink bytes to mav.bin.
 #include <cstring>
 #include <iostream>
@@ -22,6 +24,12 @@ int main() {
     std::string tag; ss >> tag;
     AI.next_boxes.clear(); AI.next_kps.clear();
     if (tag == "S") { Serial.in += line.substr(2) + "\n"; }
+#if USE_MAVLINK
+    else if (tag == "M") {
+      std::string hex; ss >> hex;
+      for (size_t i = 0; i + 1 < hex.size(); i += 2) FC.in += (char)std::stoi(hex.substr(i, 2), nullptr, 16);
+    }
+#endif
     else if (tag == "B") {
       int x, y, w, h, s, t;
       while (ss >> x >> y >> w >> h >> s >> t)

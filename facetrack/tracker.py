@@ -20,7 +20,7 @@ class Track:
     det: Detection
     hits: int = 1
     missed: int = 0
-    distance_m: Optional[float] = None
+    distances: Dict[str, float] = field(default_factory=dict)
 
 
 @dataclass
@@ -81,9 +81,11 @@ class Tracker:
                 matched.append(t)
         return [(t, t.det) for t in matched if t.hits >= self.cfg.min_hits]
 
-    def smooth_distance(self, t: Track, d: Optional[float]) -> Optional[float]:
+    def smooth_distance(self, t: Track, d: Optional[float], key: str = "combined") -> Optional[float]:
+        """EMA per track and per distance kind.  None keeps the last value."""
         if d is None:
-            return t.distance_m
+            return t.distances.get(key)
         a = self.cfg.smooth
-        t.distance_m = d if t.distance_m is None else a * d + (1 - a) * t.distance_m
-        return t.distance_m
+        old = t.distances.get(key)
+        t.distances[key] = d if old is None else a * d + (1 - a) * old
+        return t.distances[key]

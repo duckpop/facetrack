@@ -9,7 +9,8 @@ import subprocess
 import pytest
 
 from facetrack import CameraModel
-from facetrack.geometry import DistanceConfig, aim_at, estimate_distances, fuse, pick_two
+from facetrack.geometry import (CameraPose, DistanceConfig, aim_at, combine, estimate_distances, fuse,
+                                ground_plane_distance, rangefinder_distance)
 from facetrack.types import BBox
 
 HERE = os.path.dirname(__file__)
@@ -25,12 +26,18 @@ def built():
 
 
 CASES = [
-    # W, H, HFOV, aim u, v, face box x1 y1 x2 y2, left eye, right eye
-    (1280, 720, 70, 640, 360, 600, 300, 680, 400, 620, 340, 660, 340),
-    (1280, 720, 70, 1000, 100, 950, 50, 1050, 170, 975, 95, 1025, 96),
-    (192, 192, 40, 20, 180, 10, 160, 30, 190, 15, 170, 25, 170),
-    (640, 480, 100, 600, 30, 560, 10, 630, 90, 575, 40, 610, 41),
+    # W, H, HFOV, aim u v, face box x1 y1 x2 y2, left eye, right eye, person box (0s = none),
+    # camera height, tilt, roll (height 0 = no pose), forward rangefinder (0 = none)
+    (1280, 720, 70, 640, 360, 600, 300, 680, 400, 620, 340, 660, 340, 0, 0, 0, 0, 0, 0, 0, 0),
+    (1280, 720, 70, 1000, 100, 950, 50, 1050, 170, 975, 95, 1025, 96, 930, 40, 1070, 600, 4.0, 15, 0, 0),
+    (192, 192, 40, 20, 180, 10, 160, 30, 190, 15, 170, 25, 170, 0, 0, 0, 0, 6.0, 30, 3, 0),
+    (640, 480, 100, 600, 30, 560, 10, 630, 90, 575, 40, 610, 41, 540, 5, 650, 300, 3.0, 5, -4, 0),
+    (1280, 720, 70, 640, 360, 610, 310, 670, 400, 625, 345, 655, 345, 590, 290, 690, 700, 8.0, 25, 0, 4.2),
 ]
+
+
+def opt(x):
+    return math.nan if x is None else x
 
 
 def test_core_parity(built):
@@ -39,20 +46,28 @@ def test_core_parity(built):
     rows = [list(map(float, ln.split())) for ln in out.stdout.strip().splitlines()]
     assert len(rows) == len(CASES)
     grove = CameraModel.from_fov(640, 480, dfov_deg=62).for_model_input(192, 192)
+    cfg = DistanceConfig()
     for c, r in zip(CASES, rows):
-        W, H, F, u, v, x1, y1, x2, y2, lx, ly, rx, ry = c
+        W, H, F, u, v, x1, y1, x2, y2, lx, ly, rx, ry, px1, py1, px2, py2, h, tilt, roll, rng = c
         cam = CameraModel.from_fov(W, H, hfov_deg=F)
         a = aim_at(cam, (u, v))
-        ests = estimate_distances(cam, BBox.from_corners(x1, y1, x2, y2),
-                                  {"left_eye": (lx, ly), "right_eye": (rx, ry)}, None, DistanceConfig())
-        by = {e.method: e.distance_m for e in ests}
-        assert r[0] == pytest.approx(a.yaw_deg, abs=1e-3)
-        assert r[1] == pytest.approx(a.pitch_deg, abs=1e-3)
-        assert r[2] == pytest.approx(by["face_width"], rel=1e-3)
-        assert r[3] == pytest.approx(by["ipd"], rel=1e-3)
-        assert r[4] == pytest.approx(fuse(pick_two(ests)), rel=1e-3)
-        assert r[5] == pytest.approx(grove.fx, rel=1e-4)
-        assert r[6] == pytest.approx(grove.hfov_deg, rel=1e-4)
+        face = BBox.from_corners(x1, y1, x2, y2)
+        person = BBox.from_corners(px1, py1, px2, py2) if py2 > py1 else None
+        pose = CameraPose(h, tilt, roll) if h > 0 else None
+        size = estimate_distances(cam, face, {"left_eye": (lx, ly), "right_eye": (rx, ry)}, person, cfg)
+        by = {e.method: e.distance_m for e in size}
+        ground, ground_h = ground_plane_distance(cam, pose, face.center, person, cfg)
+        rf = rangefinder_distance(aim_at(cam, face.center), rng or None, cfg)
+        expect = [a.yaw_deg, a.pitch_deg, by["face_width"], by["ipd"], fuse(size),
+                  opt(ground and ground.distance_m), opt(ground_h), opt(rf and rf.distance_m),
+                  combine(size, ground, rf), grove.fx, grove.hfov_deg]
+        for got, exp in zip(r, expect):
+            if math.isnan(exp):
+                assert math.isnan(got), (c, r, expect)
+            else:
+                assert got == pytest.approx(exp, rel=2e-4, abs=2e-4), (c, r, expect)
+    # the cases must actually exercise method 2 and the rangefinder
+    assert sum(not math.isnan(r[5]) for r in rows) >= 3 and not math.isnan(rows[-1][7])
 
 
 def _run_sim(built, name, script):
@@ -65,7 +80,8 @@ def test_sketch_face_model(built):
     lines = _run_sim(built, "sim_face", "B 96 96 30 36 90 0\nB 150 60 30 36 90 0\nE\nS INFO\n")
     assert lines[0]["boot"]["w"] == 192
     assert lines[1]["target"] == "face" and abs(lines[1]["yaw_deg"]) < 1e-3
-    assert set(lines[1]["distances"]) == {"face_width", "face_height"}
+    assert set(lines[1]["cues"]) == {"face_width", "face_height"}
+    assert lines[1]["method1_size_m"] > 0 and lines[1]["method2_ground_m"] is None
     assert lines[2]["yaw_deg"] > 0 and lines[2]["pitch_deg"] > 0   # moved right and up
     assert lines[3]["cmd"]["valid"] is False
     assert "cam" in lines[-1]
@@ -74,11 +90,11 @@ def test_sketch_face_model(built):
 def test_sketch_pose_model_uses_ipd(built):
     lines = _run_sim(built, "sim_pose", "K 96 100 60 120 90  96 70 90  88 64 90  104 64 90\n")
     d = lines[1]
-    assert "ipd" in d["distances"] and "body_height" in d["distances"]
+    assert "ipd" in d["cues"] and "body_height" in d["cues"]
     cam = CameraModel.from_fov(640, 480, dfov_deg=62).for_model_input(192, 192)
     ipd_py = estimate_distances(cam, None, {"left_eye": (88, 64), "right_eye": (104, 64)}, None,
                                 DistanceConfig())[0].distance_m
-    assert d["distances"]["ipd"] == pytest.approx(ipd_py, rel=1e-3)
+    assert d["cues"]["ipd"] == pytest.approx(ipd_py, rel=1e-3)
 
 
 def test_sketch_mavlink_messages(built):
@@ -96,3 +112,28 @@ def test_sketch_mavlink_messages(built):
     assert sp[-1].yaw_rate == 0                     # target lost -> stop turning
     gp = [x for x in msgs if x.get_type() == "GIMBAL_MANAGER_SET_PITCHYAW"]
     assert gp[0].pitch_rate > 0 and math.isnan(gp[0].pitch)
+
+
+def test_sketch_method2_from_flight_controller(built):
+    """Feed ATTITUDE + GLOBAL_POSITION_INT from a fake FC; the sketch must report method 2."""
+    if not os.path.exists(os.path.join(built, "sim_mav")):
+        pytest.skip("pymavlink not installed")
+    from pymavlink.dialects.v20 import common as m
+    mav = m.MAVLink(None, srcSystem=1, srcComponent=1)
+    blob = b"".join(x.pack(mav) for x in (
+        m.MAVLink_attitude_message(0, 0.0, math.radians(-10), 0.0, 0, 0, 0),     # nose down 10 deg
+        m.MAVLink_global_position_int_message(0, 0, 0, 0, 5000, 0, 0, 0, 0),     # 5 m above home
+    ))
+    # person standing on the ground: box from head (y=60) to feet (y=170) in the 192x192 model image
+    script = f"M {blob.hex()}\nB 96 115 30 110 90 0\nB 96 115 30 110 90 0\n"
+    import importlib  # noqa: F401
+    lines = _run_sim(built, "sim_mav_person", script) if os.path.exists(os.path.join(built, "sim_mav_person")) \
+        else pytest.skip("person build missing")
+    d = lines[-1]
+    assert d["pose"]["height_m"] == pytest.approx(5.0) and d["pose"]["tilt_down_deg"] == pytest.approx(10.0)
+    cam = CameraModel.from_fov(640, 480, dfov_deg=62).for_model_input(192, 192)
+    est, g = ground_plane_distance(cam, CameraPose(5.0, 10.0), (96, 70), BBox.from_center(96, 115, 30, 110),
+                                   DistanceConfig())
+    assert d["method2_ground_m"] == pytest.approx(est.distance_m, rel=1e-3)
+    assert d["ground_distance_m"] == pytest.approx(g, rel=1e-3)
+    assert "body_height" in d["cues"] and d["method1_size_m"] > 0

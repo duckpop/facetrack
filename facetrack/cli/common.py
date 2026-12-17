@@ -8,7 +8,7 @@ from typing import Optional
 
 from ..camera import PRESETS, CameraModel
 from ..control import ControlConfig
-from ..geometry import DistanceConfig
+from ..geometry import CameraPose, DistanceConfig
 from ..pipeline import TARGET_MODES, PipelineConfig
 
 
@@ -33,7 +33,15 @@ def add_pipeline_args(ap: argparse.ArgumentParser) -> None:
     g.add_argument("--face-width-m", type=float, default=DistanceConfig.face_width_m)
     g.add_argument("--ipd-m", type=float, default=DistanceConfig.ipd_m)
     g.add_argument("--person-height-m", type=float, default=DistanceConfig.person_height_m)
-    g.add_argument("--all-methods", action="store_true", help="report every distance method, not just the best two")
+    g = ap.add_argument_group("method 2 (ground plane): camera height + tilt")
+    g.add_argument("--cam-height", type=float,
+                   help="camera height above the ground the people stand on, metres (e.g. 0.75 laptop on a desk)")
+    g.add_argument("--cam-tilt", type=float, default=0.0, help="camera tilt below horizontal, degrees (0 = level)")
+    g.add_argument("--cam-roll", type=float, default=0.0, help="camera roll, degrees (+ = right side down)")
+    g.add_argument("--mavlink", help="read height/attitude (and rangefinders) live from a flight controller or "
+                                     "SITL, e.g. udp:127.0.0.1:14550 or /dev/ttyUSB0 (needs pymavlink)")
+    g.add_argument("--mount-tilt", type=float, default=0.0,
+                   help="with --mavlink: fixed camera angle below the drone's nose, degrees")
     g.add_argument("--hold-distance", type=float, help="controller: try to stay this many metres away")
 
 
@@ -60,7 +68,9 @@ def camera_from_args(a, width: int, height: int) -> CameraModel:
 
 
 def pipeline_config_from_args(a) -> PipelineConfig:
-    cfg = PipelineConfig(target_mode=a.target, report_all_methods=a.all_methods)
+    cfg = PipelineConfig(target_mode=a.target)
+    if a.cam_height:
+        cfg.default_pose = CameraPose(a.cam_height, a.cam_tilt, a.cam_roll)
     cfg.distance.face_width_m = a.face_width_m
     cfg.distance.ipd_m = a.ipd_m
     cfg.distance.person_height_m = a.person_height_m
@@ -82,13 +92,19 @@ def result_json(res, cmd=None) -> str:
         "pitch_deg": r(res.target.pitch_deg) if res.target else None,
         "direction": res.target.direction if res.target else None,
         "distance_m": r(res.target_distance_m),
+        "method1_size_m": r(res.target_distance_size_m),
+        "method2_ground_m": r(res.target_distance_ground_m),
         "faces": [{
             "id": f.track_id,
             "center": [r(f.aim.center_px[0]), r(f.aim.center_px[1])],
             "offset_px": [r(f.aim.offset_px[0]), r(f.aim.offset_px[1])],
             "yaw_deg": r(f.aim.yaw_deg), "pitch_deg": r(f.aim.pitch_deg),
-            "distances": {e.method: r(e.distance_m) for e in f.distances},
             "distance_m": r(f.distance_m),
+            "method1_size_m": r(f.distance_size_m),
+            "method2_ground_m": r(f.distance_ground_m),
+            "rangefinder_m": r(f.distance_range_m),
+            "ground_distance_m": r(f.ground_distance_m),
+            "cues": {e.method: r(e.distance_m) for e in f.distances},
             "guessed": f.derived_from_person,
         } for f in res.faces],
     }
@@ -102,9 +118,11 @@ def result_json(res, cmd=None) -> str:
 
 
 # ------------------------------------------------------------------ outputs
-CSV_FIELDS = ["t", "n_faces", "target", "distance_m", "yaw_deg", "pitch_deg", "offset_x_px", "offset_y_px",
-              "dist_method1", "dist1_m", "dist_method2", "dist2_m",
-              "cmd_valid", "yaw_rate_dps", "pitch_rate_dps", "forward_mps"]
+CUE_FIELDS = ["face_width", "face_height", "ipd", "body_height", "ground_plane", "ground_plane_face", "rangefinder"]
+CSV_FIELDS = (["t", "n_faces", "target", "distance_m", "method1_size_m", "method2_ground_m", "ground_distance_m",
+               "yaw_deg", "pitch_deg", "offset_x_px", "offset_y_px"]
+              + [f"cue_{c}_m" for c in CUE_FIELDS]
+              + ["cam_height_m", "cam_tilt_deg", "cmd_valid", "yaw_rate_dps", "pitch_rate_dps", "forward_mps"])
 
 
 def add_output_args(ap: argparse.ArgumentParser) -> None:
@@ -114,22 +132,25 @@ def add_output_args(ap: argparse.ArgumentParser) -> None:
     g.add_argument("--udp", help="send each frame's JSON line to HOST:PORT over UDP (e.g. 127.0.0.1:5005)")
 
 
-def csv_row(res, cmd=None) -> list:
+def csv_row(res, cmd=None, pose=None) -> list:
     t = res.target
     sel = None
     if res.target_kind.startswith("face:"):
         tid = int(res.target_kind.split(":")[1])
         sel = next((f for f in res.faces if f.track_id == tid), None)
-    ests = (sel.distances if sel else [])[:2] + [None, None]
+    cues = {e.method: e.distance_m for e in sel.distances} if sel else {}
+
     def r(x):
         return "" if x is None else (round(x, 4) if isinstance(x, float) else x)
-    return [r(res.timestamp), len(res.faces), res.target_kind, r(res.target_distance_m),
-            r(t.yaw_deg if t else None), r(t.pitch_deg if t else None),
-            r(t.offset_px[0] if t else None), r(t.offset_px[1] if t else None),
-            ests[0].method if ests[0] else "", r(ests[0].distance_m if ests[0] else None),
-            ests[1].method if ests[1] else "", r(ests[1].distance_m if ests[1] else None),
-            int(cmd.valid) if cmd else "", r(cmd.yaw_rate_dps if cmd else None),
-            r(cmd.pitch_rate_dps if cmd else None), r(cmd.forward_mps if cmd else None)]
+    return ([r(res.timestamp), len(res.faces), res.target_kind, r(res.target_distance_m),
+             r(res.target_distance_size_m), r(res.target_distance_ground_m),
+             r(sel.ground_distance_m if sel else None),
+             r(t.yaw_deg if t else None), r(t.pitch_deg if t else None),
+             r(t.offset_px[0] if t else None), r(t.offset_px[1] if t else None)]
+            + [r(cues.get(c)) for c in CUE_FIELDS]
+            + [r(pose.height_m if pose else None), r(pose.tilt_down_deg if pose else None),
+               int(cmd.valid) if cmd else "", r(cmd.yaw_rate_dps if cmd else None),
+               r(cmd.pitch_rate_dps if cmd else None), r(cmd.forward_mps if cmd else None)])
 
 
 class Outputs:
@@ -149,7 +170,7 @@ class Outputs:
             host, port = a.udp.rsplit(":", 1)
             self.udp = (socket.socket(socket.AF_INET, socket.SOCK_DGRAM), (host, int(port)))
 
-    def emit(self, res, cmd=None) -> None:
+    def emit(self, res, cmd=None, pose=None) -> None:
         line = result_json(res, cmd)
         if self.json:
             print(line, flush=True)
@@ -160,9 +181,24 @@ class Outputs:
             except OSError:
                 pass
         if self.csv:
-            self.csv.writerow(csv_row(res, cmd))
+            self.csv.writerow(csv_row(res, cmd, pose))
             self.csv_file.flush()
 
     def close(self) -> None:
         if self.csv_file:
             self.csv_file.close()
+
+
+def make_flight_link(a):
+    if not getattr(a, "mavlink", None):
+        return None
+    from ..flightlink import FlightLink
+    return FlightLink(a.mavlink, mount_tilt_down_deg=a.mount_tilt)
+
+
+def current_pose(a, cfg, link):
+    """(pose, forward rangefinder) for this frame: live from the FC if connected, else the flags."""
+    if link is not None:
+        link.poll()
+        return link.pose() or cfg.default_pose, link.forward_range_m()
+    return cfg.default_pose, None

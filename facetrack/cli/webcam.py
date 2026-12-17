@@ -23,7 +23,7 @@ from ..control import AimController
 from ..detectors import make_detector
 from ..draw import draw
 from ..pipeline import TARGET_MODES, FaceTrackPipeline
-from .common import (Outputs, add_camera_args, add_output_args, add_pipeline_args, camera_from_args,
+from .common import (Outputs, add_camera_args, add_output_args, current_pose, make_flight_link, add_pipeline_args, camera_from_args,
                      control_config_from_args, pipeline_config_from_args, result_json)
 
 
@@ -80,11 +80,13 @@ def main(argv=None) -> int:
 
     n, t0, frame, writer = 0, time.time(), frame0, None
     outs = Outputs(a)
+    link = make_flight_link(a)
     while True:
         now = time.time() - t0
-        res = pipe.process(detect(frame), now)
+        pose, rng = current_pose(a, pipe.cfg, link)
+        res = pipe.process(detect(frame), now, pose, rng)
         cmd = ctl.update(res.target, res.target_distance_m, now)
-        outs.emit(res, cmd)
+        outs.emit(res, cmd, pose)
         if a.save or not a.headless:
             vis = draw(frame.copy(), res, pipe.camera, cmd)
             cv2.putText(vis, f"mode {pipe.cfg.target_mode} | HFOV {pipe.camera.hfov_deg:.0f}", (8, 18),

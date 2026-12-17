@@ -103,11 +103,76 @@ static int collectTargets() {
   return n;
 }
 
+// Live flight data (filled from MAVLink); timestamps for staleness checks.
+struct FlightData {
+  float pitch = NAN, roll = NAN, rel_alt = NAN, agl = NAN, fwd = NAN, gimbal_pitch = NAN;
+  uint32_t t_att = 0, t_alt = 0, t_agl = 0, t_fwd = 0, t_gim = 0;
+} fd;
+static const uint32_t STALE_MS = 1000;
+static inline bool fresh(uint32_t t) { return t != 0 && millis() - t < STALE_MS; }
+
+static CameraPose currentPose() {
+  float h = fresh(fd.t_agl) ? fd.agl : (fresh(fd.t_alt) ? fd.rel_alt : NAN);
+  if (!isnan(h) && fresh(fd.t_att)) {
+    float gp = (CAM_ON_GIMBAL && fresh(fd.t_gim)) ? fd.gimbal_pitch : NAN;
+    return poseFromFlightController(h, fd.pitch, fd.roll, MOUNT_TILT_DOWN_DEG, gp);
+  }
+  CameraPose p;  // fixed fallback from config.h
+  if (!isnan(CAM_HEIGHT_M)) { p.valid = true; p.height_m = CAM_HEIGHT_M; p.tilt_down_deg = CAM_TILT_DOWN_DEG; }
+  return p;
+}
+static float currentRange() { return fresh(fd.t_fwd) ? fd.fwd : NAN; }
+
 #if USE_MAVLINK
 static void mavSend(mavlink_message_t &msg) {
   uint8_t buf[MAVLINK_MAX_PACKET_LEN];
   uint16_t len = mavlink_msg_to_send_buffer(buf, &msg);
   FC.write(buf, len);
+}
+
+static void mavRequestStreams() {
+  // MAV_CMD_SET_MESSAGE_INTERVAL: ATTITUDE, GLOBAL_POSITION_INT, DISTANCE_SENSOR, GIMBAL_DEVICE_ATTITUDE_STATUS
+  const uint32_t ids[] = {30, 33, 132, 285};
+  for (uint32_t id : ids) {
+    mavlink_message_t msg;
+    mavlink_msg_command_long_pack(MAV_SYSID, MAV_COMPID_SELF, &msg, MAV_SYSID, 1, MAV_CMD_SET_MESSAGE_INTERVAL, 0,
+                                  (float)id, 50000 /* us = 20 Hz */, 0, 0, 0, 0, 0);
+    mavSend(msg);
+  }
+}
+
+static void mavReceive() {
+  mavlink_message_t msg;
+  mavlink_status_t st;
+  uint32_t now = millis();
+  while (FC.available()) {
+    if (!mavlink_parse_char(MAVLINK_COMM_0, (uint8_t)FC.read(), &msg, &st)) continue;
+    if (msg.sysid != MAV_SYSID) continue;
+    switch (msg.msgid) {
+      case MAVLINK_MSG_ID_ATTITUDE: {
+        mavlink_attitude_t a; mavlink_msg_attitude_decode(&msg, &a);
+        fd.pitch = a.pitch * RAD2DEG; fd.roll = a.roll * RAD2DEG; fd.t_att = now | 1; break;
+      }
+      case MAVLINK_MSG_ID_GLOBAL_POSITION_INT: {
+        mavlink_global_position_int_t g; mavlink_msg_global_position_int_decode(&msg, &g);
+        fd.rel_alt = g.relative_alt / 1000.0f; fd.t_alt = now | 1; break;
+      }
+      case MAVLINK_MSG_ID_DISTANCE_SENSOR: {
+        mavlink_distance_sensor_t d; mavlink_msg_distance_sensor_decode(&msg, &d);
+        if (d.current_distance < d.min_distance || d.current_distance > d.max_distance) break;
+        if (d.orientation == MAV_SENSOR_ROTATION_PITCH_270) { fd.agl = d.current_distance / 100.0f; fd.t_agl = now | 1; }
+        else if (d.orientation == MAV_SENSOR_ROTATION_NONE) { fd.fwd = d.current_distance / 100.0f; fd.t_fwd = now | 1; }
+        break;
+      }
+      case MAVLINK_MSG_ID_GIMBAL_DEVICE_ATTITUDE_STATUS: {
+        mavlink_gimbal_device_attitude_status_t g; mavlink_msg_gimbal_device_attitude_status_decode(&msg, &g);
+        float w = g.q[0], x = g.q[1], y = g.q[2], z = g.q[3];
+        float sp = 2 * (w * y - z * x);
+        sp = sp > 1 ? 1 : (sp < -1 ? -1 : sp);
+        fd.gimbal_pitch = asinf(sp) * RAD2DEG; fd.t_gim = now | 1; break;
+      }
+    }
+  }
 }
 
 static void mavHeartbeat() {
@@ -185,6 +250,7 @@ void setup() {
   cam = makeCamera();
   dcfg.face_width_m = FACE_WIDTH_M; dcfg.face_height_m = FACE_HEIGHT_M;
   dcfg.ipd_m = IPD_M; dcfg.person_height_m = PERSON_HEIGHT_M;
+  dcfg.rangefinder_beam_deg = RANGEFINDER_BEAM_DEG;
   ctl.cfg.kp_yaw = KP_YAW; ctl.cfg.kp_pitch = KP_PITCH; ctl.cfg.deadband_deg = DEADBAND_DEG;
   ctl.cfg.max_yaw_rate_dps = MAX_YAW_RATE_DPS; ctl.cfg.max_pitch_rate_dps = MAX_PITCH_RATE_DPS;
   ctl.cfg.hold_distance_m = HOLD_DISTANCE_M; ctl.cfg.max_speed_mps = MAX_SPEED_MPS;
@@ -198,8 +264,15 @@ void loop() {
   uint32_t now = millis();
 #if USE_MAVLINK
   static bool hb_sent = false;
-  if (!hb_sent || now - last_hb >= 1000) { mavHeartbeat(); last_hb = now; hb_sent = true; }
+  if (!hb_sent || now - last_hb >= 1000) {
+    mavHeartbeat();
+    if (!fresh(fd.t_att) && (now / 1000) % 5 == 0) mavRequestStreams();  // until data flows
+    last_hb = now; hb_sent = true;
+  }
+  mavReceive();
 #endif
+  CameraPose pose = currentPose();
+  float range_m = currentRange();
 
   if (AI.invoke(1, false, false) != CMD_OK) {  // one inference, results only
     handleSerialCommands(last_face_w);
@@ -218,8 +291,9 @@ void loop() {
     for (int i = 0; i < n; i++) {
       const Target &t = cands[i];
       sx += t.face.x + t.face.w / 2; sy += t.face.y + t.face.h / 2;
-      Distances d = estimateDistances(cam, &t.face, t.face_is_guess, t.lm, t.has_person ? &t.person : nullptr, dcfg);
-      if (!isnan(d.fused)) { sd += d.fused; nd++; }
+      Distances d = estimateDistances(cam, &t.face, t.face_is_guess, t.lm, t.has_person ? &t.person : nullptr,
+                                      dcfg, pose);
+      if (!isnan(d.combined)) { sd += d.combined; nd++; }
     }
     aim = aimAt(cam, sx / n, sy / n);
     aim_ptr = &aim;
@@ -231,8 +305,9 @@ void loop() {
       const Box &b = tracker.box();  // smoothed
       aim = aimAt(cam, b.x + b.w / 2, b.y + b.h / 2);
       aim_ptr = &aim;
-      dist = estimateDistances(cam, &t.face, t.face_is_guess, t.lm, t.has_person ? &t.person : nullptr, dcfg);
-      target_dist = tracker.smoothDistance(dist.fused);
+      dist = estimateDistances(cam, &t.face, t.face_is_guess, t.lm, t.has_person ? &t.person : nullptr,
+                               dcfg, pose, range_m, &aim);
+      target_dist = tracker.smoothDistance(dist.combined);
       if (!t.face_is_guess) last_face_w = t.face.w;
     }
   }
@@ -251,16 +326,21 @@ void loop() {
   }
   printJsonNum("distance_m", target_dist);
   if (chosen >= 0) {
-    Serial.print("\"distances\":{");
+    printJsonNum("method1_size_m", dist.size);
+    printJsonNum("method2_ground_m", dist.ground);
+    printJsonNum("ground_distance_m", dist.ground_h);
+    printJsonNum("rangefinder_m", dist.d[M_RANGE]);
+    Serial.print("\"cues\":{");
     bool first = true;
-    for (int k = 0; k < 2; k++) {
-      int i = dist.best[k];
-      if (i < 0) continue;
+    for (int i = 0; i < M_COUNT; i++) {
+      if (isnan(dist.d[i])) continue;
       Serial.printf("%s\"%s\":%.3f", first ? "" : ",", METHOD_NAMES[i], dist.d[i]);
       first = false;
     }
     Serial.print("},");
   }
+  if (pose.valid) Serial.printf("\"pose\":{\"height_m\":%.2f,\"tilt_down_deg\":%.2f,\"roll_deg\":%.2f},",
+                                pose.height_m, pose.tilt_down_deg, pose.roll_deg);
   Serial.printf("\"cmd\":{\"valid\":%s,\"yaw_rate_dps\":%.2f,\"pitch_rate_dps\":%.2f,\"forward_mps\":%.2f},",
                 cmd.valid ? "true" : "false", cmd.yaw_rate_dps, cmd.pitch_rate_dps, cmd.forward_mps);
   Serial.printf("\"perf_ms\":[%d,%d,%d]}\n", AI.perf().prepocess, AI.perf().inference, AI.perf().postprocess);

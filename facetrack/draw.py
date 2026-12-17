@@ -34,10 +34,14 @@ def draw(img, res: FrameResult, cam=None, command=None):
             cv2.circle(img, _i(pt), 2, (255, 255, 0), -1)
         cv2.circle(img, _i(f.aim.center_px), 4, color, -1)
         lines = [_a(f"#{f.track_id} {f.aim.direction}")]
-        for e in f.distances:
-            lines.append(f"{e.method}: {e.distance_m:.2f} m")
+        if f.distance_size_m is not None:
+            lines.append(f"1 size: {f.distance_size_m:.2f} m")
+        if f.distance_ground_m is not None:
+            lines.append(f"2 ground: {f.distance_ground_m:.2f} m")
+        if f.distance_range_m is not None:
+            lines.append(f"range: {f.distance_range_m:.2f} m")
         if f.distance_m is not None:
-            lines.append(f"fused: {f.distance_m:.2f} m")
+            lines.append(f"best: {f.distance_m:.2f} m")
         y = int(b.y) - 6 - 16 * (len(lines) - 1)
         for ln in lines:
             cv2.putText(img, ln, (int(b.x), max(14, y)), cv2.FONT_HERSHEY_SIMPLEX, 0.45, color, 1, cv2.LINE_AA)

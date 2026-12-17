@@ -13,6 +13,7 @@ dependencies = []   # the core is pure Python
 [project.optional-dependencies]
 laptop = ["opencv-python>=4.8,<5", "numpy"]   # OpenCV 5 dropped the Haar + HOG detectors used as fallbacks
 grove = ["pyserial>=3.5"]
+flight = ["pymavlink"]
 dev = ["pytest", "opencv-python-headless>=4.8,<5", "numpy"]
 
 [project.scripts]

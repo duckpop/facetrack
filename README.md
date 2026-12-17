@@ -46,7 +46,9 @@ Useful flags:
 ```bash
 facetrack-webcam --dfov 78                 # your webcam's FOV from its spec sheet
 facetrack-webcam --calib camera.json       # a calibration file (best)
-facetrack-webcam --persons                 # add the body detector -> body-height distance
+facetrack-webcam --persons                 # add the body detector -> body-height cue + feet for method 2
+facetrack-webcam --persons --cam-height 1.1 --cam-tilt 10   # camera on a tripod: enables method 2
+facetrack-webcam --persons --mavlink udp:127.0.0.1:14550    # live height/attitude from a drone or ArduPilot SITL
 facetrack-webcam --target group            # aim at the middle of everyone
 facetrack-webcam --json --headless         # just print results (pipe into anything)
 facetrack-webcam --source clip.mp4 --save out.mp4
@@ -76,10 +78,14 @@ Webcams don't report their lens FOV to the computer, so no program can read it a
 
 ```json
 {"t": 3.21, "n": 2, "target": "face:1", "yaw_deg": -4.1, "pitch_deg": 7.8,
- "direction": "left 4.1°, up 7.8°", "distance_m": 1.84,
+ "direction": "left 4.1°, up 7.8°",
+ "distance_m": 6.02, "method1_size_m": 6.3, "method2_ground_m": 5.9,
  "faces": [{"id": 1, "center": [512.0, 233.0], "offset_px": [-128.0, -127.0],
             "yaw_deg": -4.1, "pitch_deg": 7.8,
-            "distances": {"ipd": 1.81, "face_width": 1.88}, "distance_m": 1.84, "guessed": false}, ...],
+            "distance_m": 6.02, "method1_size_m": 6.3, "method2_ground_m": 5.9,
+            "rangefinder_m": null, "ground_distance_m": 5.4,
+            "cues": {"ipd": 6.1, "face_width": 6.5, "face_height": 6.4, "body_height": 6.2, "ground_plane": 5.9},
+            "guessed": false}, ...],
  "group": {"count": 2, "yaw_deg": 1.2, "pitch_deg": 6.9, "distance_m": 2.10},
  "cmd": {"valid": true, "yaw_rate_dps": -3.2, "pitch_rate_dps": 8.7, "forward_mps": 0.0}}
 ```
@@ -89,7 +95,7 @@ Webcams don't report their lens FOV to the computer, so no program can read it a
 | Flag / tool | What you get |
 |---|---|
 | `--json` | one JSON line per frame on stdout (above) |
-| `--csv run1.csv` | one row per frame: `t, n_faces, target, distance_m, yaw_deg, pitch_deg, offset_x_px, offset_y_px, dist_method1, dist1_m, dist_method2, dist2_m, cmd_valid, yaw_rate_dps, pitch_rate_dps, forward_mps` (open in Excel or plot it) |
+| `--csv run1.csv` | one row per frame: `t, n_faces, target, distance_m, method1_size_m, method2_ground_m, ground_distance_m, yaw_deg, pitch_deg, offset_x_px, offset_y_px`, one `cue_*_m` column per cue, `cam_height_m, cam_tilt_deg`, and the command (open in Excel or plot it) |
 | `--udp 127.0.0.1:5005` | the same JSON line sent over UDP to any program or ground station (`examples/udp_listen.py` is a receiver to copy) |
 | `facetrack-serial-log --port COM5 --csv flight1.csv` | logs the ESP32's USB output to the same kind of CSV, and can forward it with `--udp` |
 
@@ -120,18 +126,31 @@ Any detector works: produce `Detection`s (label `"face"` or `"person"`, optional
 yaw-then-pitch mount (drone yaw plus camera tilt), not the small-angle `offset/f` shortcut, so they
 stay right at the edges of wide lenses.
 
-**Distance.** Every method measures the *angle* a body feature of known average size spans and uses
-`D = S / (2·tan(θ/2))`:
+**Distance: two independent methods.**
 
-| Method | Assumed size | Needs | Typical error |
+*Method 1, body size* (`method1_size_m`). Each cue measures the *angle* that a body feature of known average size
+spans, then uses `D = S / (2·tan(θ/2))`. Every cue that's available is fused (inverse-variance) into one number:
+
+| Cue | Assumed size | Needs | Typical error |
 |---|---|---|---|
 | `ipd`: eye-to-eye | 63 mm | eye landmarks (YuNet, or a pose model on the Grove) | ±10–15 % |
-| `face_width`: face box width | 150 mm | any face detector | ±15–20 % |
-| `body_height`: person box height | 1.70 m | person detector, whole body in frame | ±15–25 % |
-| `face_height`: face box height | 0.20 m (set per detector) | any face detector | ±25 % |
+| `face_width` | 150 mm | any face detector | ±15–20 % |
+| `body_height` | 1.70 m | person box, whole body in frame | ±15–25 % |
+| `face_height` | 0.20 m (set per detector) | any face detector | ±25 % |
 
-The best two available methods are reported for each face (`--all-methods` shows every one). They are fused
-by inverse-variance weighting and then smoothed over time per track.
+*Method 2, ground plane* (`method2_ground_m`). This makes no assumption about how big the person is. Instead it uses the camera's
+**height above the ground** and its **tilt** (live from the flight controller, or set with `--cam-height` / `--cam-tilt`).
+The ray through the person's **feet** hits the ground at `G = height / tan(angle below horizon)`.
+`ground_distance_m` is that horizontal distance, and `method2_ground_m` converts it to the camera-to-face distance so it can be compared
+with method 1. If the feet aren't visible, it falls back to the face ray and an assumed standing face height of 1.6 m
+(`ground_plane_face`). That fallback is weaker and only used when the camera is at least 1 m above or below face height.
+Method 2 is most accurate when looking down steeply (drone above, person within a few times its altitude).
+Its error grows quickly at shallow angles, and the reported uncertainty accounts for that.
+
+*Optional rangefinder* (`rangefinder_m`). A forward ToF/LiDAR reading is used when the target is inside its beam.
+
+`distance_m` is the best overall value: method 1, method 2 and the rangefinder, each weighted by its uncertainty. `cues`
+lists every individual measurement. All distances are smoothed over time per tracked person.
 
 ---
 

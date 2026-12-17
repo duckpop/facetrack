@@ -119,8 +119,12 @@ class FaceResult:
     bbox: BBox
     score: float
     aim: Aim
-    distances: List[DistanceEstimate]
-    distance_m: Optional[float]           # fused estimate (None if no method worked)
+    distances: List[DistanceEstimate]     # every individual cue that worked
+    distance_m: Optional[float]           # best overall estimate: methods 1 + 2 (+ rangefinder) combined
+    distance_size_m: Optional[float] = None    # METHOD 1: all body-size cues fused
+    distance_ground_m: Optional[float] = None  # METHOD 2: ground-plane geometry (height + tilt)
+    distance_range_m: Optional[float] = None   # optional rangefinder reading, if on target
+    ground_distance_m: Optional[float] = None  # horizontal distance to the person's feet (method 2)
     derived_from_person: bool = False     # True if the face box was guessed from a body box
     person_bbox: Optional[BBox] = None
     landmarks: Dict[str, Point] = field(default_factory=dict)
@@ -143,6 +147,8 @@ class FrameResult:
     target: Optional[Aim]            # the aim the controller should follow
     target_kind: str                 # "none", "face:<id>", "group"
     target_distance_m: Optional[float]
+    target_distance_size_m: Optional[float] = None     # method 1 for the target
+    target_distance_ground_m: Optional[float] = None   # method 2 for the target
 
     def to_dict(self) -> dict:
         return asdict(self)

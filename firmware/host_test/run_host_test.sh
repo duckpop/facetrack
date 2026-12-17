@@ -10,6 +10,8 @@ if python3 -c "import pymavlink" 2>/dev/null; then
   [ -d build/mavlink ] || python3 -m pymavlink.tools.mavgen --lang=C --wire-protocol=2.0 --output=build/mavlink "$D/common.xml" >/dev/null
   g++ -std=c++17 -O1 -Wall -Wno-unused-variable -Wno-address-of-packed-member -Istubs -Ibuild/mavlink \
       -DUSE_MAVLINK=1 -o build/sim_mav sim_main.cpp
+  g++ -std=c++17 -O1 -Wall -Wno-unused-variable -Wno-address-of-packed-member -Istubs -Ibuild/mavlink \
+      -DUSE_MAVLINK=1 -DMODEL_KIND=1 -o build/sim_mav_person sim_main.cpp
 fi
 g++ -std=c++17 -O1 -Wall -Wno-unused-variable -Istubs -DMODEL_KIND=2 -o build/sim_pose sim_main.cpp
 echo built

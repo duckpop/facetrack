@@ -172,7 +172,8 @@ def test_pipeline_single_face_two_distances():
     res = run(pipe, [[det]] * 3)
     assert len(res.faces) == 1
     f = res.faces[0]
-    assert {e.method for e in f.distances} == {"face_width", "ipd"}
+    assert {e.method for e in f.distances} == {"face_width", "face_height", "ipd"}
+    assert f.distance_size_m is not None and f.distance_ground_m is None   # no pose given
     assert f.distance_m == pytest.approx(math.sqrt(0.3 ** 2 + 0.1 ** 2 + 4), rel=0.03)
     assert res.target.yaw_deg == pytest.approx(math.degrees(math.atan2(0.15, 1)), abs=0.3)
     assert res.target.pitch_deg > 0
@@ -225,7 +226,7 @@ def test_face_inside_person_gets_body_method():
     face = synth_face(cam, 0, -0.85, Z)
     top, bot = cam.cy + cam.fy * (-0.95) / Z, cam.cy + cam.fy * 0.75 / Z
     person = Detection(BBox(face.bbox.x - 40, top, face.bbox.w + 80, bot - top), 0.9, "person")
-    pipe = FaceTrackPipeline(cam, PipelineConfig(report_all_methods=True))
+    pipe = FaceTrackPipeline(cam, PipelineConfig())
     res = run(pipe, [[face, person]] * 3)
     assert len(res.faces) == 1
     assert {"face_width", "ipd", "body_height"} <= {e.method for e in res.faces[0].distances}
@@ -283,7 +284,96 @@ def test_csv_row_matches_header():
     cmd = AimController().update(res.target, res.target_distance_m, 0.1)
     row = dict(zip(CSV_FIELDS, csv_row(res, cmd)))
     assert len(csv_row(res, cmd)) == len(CSV_FIELDS)
-    assert row["dist_method1"] == "ipd" and row["dist_method2"] == "face_width"
+    assert row["cue_ipd_m"] != "" and row["cue_face_width_m"] != "" and row["method2_ground_m"] == ""
     assert row["distance_m"] == pytest.approx(2.02, rel=0.03) and row["yaw_deg"] > 0
     empty = pipe.process([], 1.0)
     assert dict(zip(CSV_FIELDS, csv_row(empty)))["distance_m"] == ""
+
+
+# ---------------------------------------------------------------- method 2: ground plane
+from facetrack.geometry import CameraPose, depression_deg, ground_plane_distance, pose_from_flight_controller  # noqa: E402
+
+
+def _project_world(cam, pose, X, Z, h_point):
+    """Pixel of a world point X right, Z forward (horizontal), at height h_point,
+    seen by a camera at pose.height_m tilted down by pose.tilt_down_deg (roll 0)."""
+    dy = pose.height_m - h_point              # how far below the camera (level frame, + down)
+    t = math.radians(pose.tilt_down_deg)
+    yc = dy * math.cos(t) - Z * math.sin(t)
+    zc = dy * math.sin(t) + Z * math.cos(t)
+    return (cam.cx + cam.fx * X / zc, cam.cy + cam.fy * yc / zc)
+
+
+@pytest.mark.parametrize("H,tilt,X,Z", [(5.0, 20.0, 0.0, 10.0), (3.0, 0.0, 1.0, 10.0), (10.0, 35.0, -2.0, 12.0)])
+def test_ground_plane_from_feet(H, tilt, X, Z):
+    cam = CameraModel.from_fov(1280, 720, hfov_deg=70)
+    pose = CameraPose(H, tilt)
+    feet = _project_world(cam, pose, X, Z, 0.0)
+    head = _project_world(cam, pose, X, Z, 1.75)
+    face = _project_world(cam, pose, X, Z, 1.6)
+    person = BBox.from_corners(feet[0] - 20, head[1], feet[0] + 20, feet[1])
+    est, ground = ground_plane_distance(cam, pose, face, person, DistanceConfig())
+    assert est.method == "ground_plane"
+    assert ground == pytest.approx(math.hypot(X, Z), rel=0.01)
+    assert est.distance_m == pytest.approx(math.sqrt(X * X + Z * Z + (H - 1.6) ** 2), rel=0.01)
+
+
+def test_ground_plane_face_fallback_and_limits():
+    cam = CameraModel.from_fov(1280, 720, hfov_deg=70)
+    pose = CameraPose(8.0, 30.0)
+    face = _project_world(cam, pose, 0, 9.0, 1.6)
+    est, ground = ground_plane_distance(cam, pose, face, None, DistanceConfig())
+    assert est.method == "ground_plane_face" and ground == pytest.approx(9.0, rel=0.01)
+    # camera at face height: no geometry to work with
+    assert ground_plane_distance(cam, CameraPose(1.6, 0), (640, 360), None, DistanceConfig()) == (None, None)
+    # no pose at all
+    assert ground_plane_distance(cam, None, (640, 360), None, DistanceConfig()) == (None, None)
+
+
+def test_ground_sigma_grows_at_shallow_angles():
+    cam = CameraModel.from_fov(1280, 720, hfov_deg=70)
+    near = ground_plane_distance(cam, CameraPose(5, 30), (640, 360), BBox(620, 200, 40, 160), DistanceConfig())[0]
+    far = ground_plane_distance(cam, CameraPose(5, 3), (640, 360), BBox(620, 200, 40, 162), DistanceConfig())[0]
+    assert far.rel_sigma > near.rel_sigma
+
+
+def test_roll_is_compensated():
+    cam = CameraModel.from_fov(1280, 720, hfov_deg=70)
+    level = depression_deg(cam, (900, 500), CameraPose(5, 10, 0))
+    # rotating the image by the roll angle about the centre must give the same depression
+    r = math.radians(15)
+    x, y = 900 - cam.cx, 500 - cam.cy
+    u2, v2 = cam.cx + x * math.cos(r) + y * math.sin(r), cam.cy - x * math.sin(r) + y * math.cos(r)
+    assert depression_deg(cam, (u2, v2), CameraPose(5, 10, 15)) == pytest.approx(level, abs=1e-6)
+
+
+def test_pose_from_flight_controller():
+    p = pose_from_flight_controller(10, body_pitch_deg=-5, body_roll_deg=3, mount_tilt_down_deg=20)
+    assert (p.tilt_down_deg, p.roll_deg) == (25, 3)   # nose down 5 deg adds to the mount tilt
+    g = pose_from_flight_controller(10, -5, 3, 20, gimbal_pitch_deg=-40)
+    assert (g.tilt_down_deg, g.roll_deg) == (40, 0)
+    assert pose_from_flight_controller(None) is None
+
+
+def test_pipeline_two_independent_methods_agree():
+    cam = CameraModel.from_fov(1280, 720, hfov_deg=70)
+    pose = CameraPose(4.0, 15.0)
+    X, Z = 0.5, 8.0
+    feet = _project_world(cam, pose, X, Z, 0.0)
+    head = _project_world(cam, pose, X, Z, 1.70)
+    face_c = _project_world(cam, pose, X, Z, 1.6)
+    truth = math.sqrt(X * X + Z * Z + (4.0 - 1.6) ** 2)
+    # face box sized for a 0.15 m face at that slant range
+    w = 2 * cam.fx * math.tan(math.atan(0.075 / truth))
+    face = Detection(BBox.from_center(face_c[0], face_c[1], w, w * 1.33), 0.9, "face")
+    person = Detection(BBox.from_corners(feet[0] - 30, head[1], feet[0] + 30, feet[1]), 0.9, "person")
+    pipe = FaceTrackPipeline(cam, PipelineConfig(default_pose=pose))
+    res = run(pipe, [[face, person]] * 3)
+    f = res.faces[0]
+    assert f.distance_ground_m == pytest.approx(truth, rel=0.02)
+    assert f.distance_size_m == pytest.approx(truth, rel=0.1)
+    assert res.target_distance_size_m == f.distance_size_m and res.target_distance_ground_m == f.distance_ground_m
+    assert min(f.distance_size_m, f.distance_ground_m) <= f.distance_m <= max(f.distance_size_m, f.distance_ground_m)
+    # rangefinder on target joins in; off target it's ignored
+    res2 = pipe.process([face, person], 1.0, rangefinder_m=truth)
+    assert res2.faces[0].distance_range_m is None   # target is off-centre, outside the 5 deg beam

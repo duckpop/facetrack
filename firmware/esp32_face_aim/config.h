@@ -46,6 +46,17 @@
 #define IPD_M 0.063f
 #define PERSON_HEIGHT_M 1.70f
 
+// ------------------------------------------- method 2: ground-plane distance
+// Needs the camera's height above the ground and its tilt.  With USE_MAVLINK 1
+// these come live from the flight controller (downward rangefinder if fitted,
+// else altitude above home; ATTITUDE or gimbal attitude for tilt).  The fixed
+// values below are used when there is no live data (bench tests, a pole mount).
+#define CAM_HEIGHT_M NAN       // e.g. 1.2f on a tripod; NAN = method 2 off without MAVLink
+#define CAM_TILT_DOWN_DEG 0.0f // fixed camera tilt below horizontal (no MAVLink)
+#define MOUNT_TILT_DOWN_DEG 0.0f  // camera angle below the drone's nose (fixed mount, with MAVLink)
+#define CAM_ON_GIMBAL 0        // 1 = use GIMBAL_DEVICE_ATTITUDE_STATUS pitch instead of airframe attitude
+#define RANGEFINDER_BEAM_DEG 5.0f // forward rangefinder beam width (VL53L1X ~27, TF-Luna ~2)
+
 // -------------------------------------------------------------- control
 #define KP_YAW 1.5f
 #define KP_PITCH 1.5f

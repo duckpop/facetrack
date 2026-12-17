@@ -20,9 +20,9 @@
 
 | `MODEL_KIND` in `config.h` | Model on SenseCraft | Face centre | Distance methods |
 |---|---|---|---|
-| `MODEL_FACE` (default) | a face detection model | the face box | `face_width` + `face_height` |
-| `MODEL_POSE` | a YOLOv8 pose model (COCO 17 keypoints) | eyes/nose keypoints | `ipd` + `body_height` |
-| `MODEL_PERSON` | person detection | **guessed** from the top of the body box | `body_height` only |
+| `MODEL_FACE` (default) | a face detection model | the face box | method 1: `face_width` + `face_height`; method 2: face fallback only |
+| `MODEL_POSE` | a YOLOv8 pose model (COCO 17 keypoints) | eyes/nose keypoints | method 1: `ipd` + `body_height`; method 2: feet |
+| `MODEL_PERSON` | person detection | **guessed** from the top of the body box | method 1: `body_height`; method 2: feet |
 
 `MODEL_POSE` gives the best distances (eye spacing does not depend on how tight a detector draws its boxes).
 `MODEL_FACE` aims most precisely at close range. `MODEL_PERSON` works furthest away, but the face position is only a guess.
@@ -66,6 +66,22 @@ centre crop to the model's aspect ratio. Seeed doesn't document the exact crop/r
    from `MODEL_W×MODEL_H`, scale the numbers by the ratio.
 
 Or use `CAL <metres>` on the ESP32. It's quick and it absorbs the detector's box size, but it only gives the focal length.
+
+## Method 2 (ground plane) on the drone
+
+With `USE_MAVLINK 1` the sketch asks the flight controller (`MAV_CMD_SET_MESSAGE_INTERVAL`) to send these, and reads them:
+
+* `ATTITUDE`: airframe pitch and roll. Camera tilt = `MOUNT_TILT_DOWN_DEG` minus nose-up pitch.
+* `GLOBAL_POSITION_INT.relative_alt`: height above the takeoff point.
+* `DISTANCE_SENSOR`: a **downward** rangefinder (orientation 25) overrides altitude with true height above ground.
+  A **forward** one (orientation 0) becomes the optional `rangefinder` cue.
+* `GIMBAL_DEVICE_ATTITUDE_STATUS`: with `CAM_ON_GIMBAL 1`, the gimbal's earth-frame pitch is used instead.
+
+Data older than 1 s is ignored. Without live data, it uses `CAM_HEIGHT_M` / `CAM_TILT_DOWN_DEG` from `config.h`.
+Leave those at `NAN` to switch method 2 off. A body detector (`MODEL_PERSON` or `MODEL_POSE`) is needed to see the feet. With a
+face-only model, method 2 uses the face fallback, which only works when the drone is at least 1 m above the person's face.
+
+Each JSON line then includes `method1_size_m`, `method2_ground_m`, `ground_distance_m`, `rangefinder_m`, `cues` and the `pose` that was used.
 
 ## MAVLink commands sent (`USE_MAVLINK 1`)
 

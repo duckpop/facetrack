@@ -106,23 +106,19 @@ inline Aim aimAt(const Camera &c, float u, float v) {
 }
 
 // --------------------------------------------------------------- distance
-struct DistanceConfig {
-  float face_width_m = 0.150f;
-  float face_height_m = 0.200f;
-  float ipd_m = 0.063f;
-  float person_height_m = 1.70f;
-  float sigma_face_width = 0.15f, sigma_face_height = 0.25f, sigma_ipd = 0.12f, sigma_body = 0.15f;
-  float min_px = 4.0f;
-};
-
-enum Method : uint8_t { M_FACE_WIDTH = 0, M_FACE_HEIGHT, M_IPD, M_BODY_HEIGHT, M_COUNT };
-static const char *const METHOD_NAMES[M_COUNT] = {"face_width", "face_height", "ipd", "body_height"};
+enum Method : uint8_t { M_FACE_WIDTH = 0, M_FACE_HEIGHT, M_IPD, M_BODY_HEIGHT, M_GROUND, M_GROUND_FACE, M_RANGE, M_COUNT };
+static const char *const METHOD_NAMES[M_COUNT] = {"face_width", "face_height", "ipd", "body_height",
+                                                  "ground_plane", "ground_plane_face", "rangefinder"};
+static const int N_SIZE_METHODS = 4;  // the first four are body-size cues (method 1)
 
 struct Distances {
-  float d[M_COUNT];      // NAN when the method wasn't available
+  float d[M_COUNT];      // each cue, NAN when not available
   float sigma[M_COUNT];
-  float fused;           // inverse-variance weighted, NAN if none
-  int8_t best[2];        // indices of the two most reliable methods (-1 = none)
+  float size;            // METHOD 1: all body-size cues fused (NAN if none)
+  float size_sigma;
+  float ground;          // METHOD 2: ground plane, slant distance to the face (NAN if none)
+  float ground_h;        // METHOD 2: horizontal distance to the person's feet
+  float combined;        // method 1 + method 2 + rangefinder, inverse-variance
 };
 
 inline float angularDistance(float size_m, float theta) {
@@ -134,12 +130,73 @@ struct Landmarks {
   float lx = 0, ly = 0, rx = 0, ry = 0;   // eye centres
 };
 
-// face: may be null.  face_is_guess: face box was inferred from a body box.
-// person: may be null (body-height method).
+// Camera height above the people's ground + orientation (for method 2).
+struct CameraPose {
+  bool valid = false;
+  float height_m = NAN;
+  float tilt_down_deg = 0;   // optical axis below horizon
+  float roll_deg = 0;        // + = right side down
+};
+
+// body pitch/roll from MAVLink ATTITUDE (nose up +, right down +); mount tilt
+// below the nose; gimbal_pitch_deg (earth frame, up +) or NAN for a fixed mount.
+inline CameraPose poseFromFlightController(float height_m, float body_pitch_deg, float body_roll_deg,
+                                           float mount_tilt_down_deg, float gimbal_pitch_deg = NAN) {
+  CameraPose p;
+  if (isnan(height_m)) return p;
+  p.valid = true; p.height_m = height_m;
+  if (!isnan(gimbal_pitch_deg)) { p.tilt_down_deg = -gimbal_pitch_deg; p.roll_deg = 0; }
+  else { p.tilt_down_deg = mount_tilt_down_deg - body_pitch_deg; p.roll_deg = body_roll_deg; }
+  return p;
+}
+
+inline float depressionDeg(const Camera &c, float u, float v, const CameraPose &p) {
+  float x, y;
+  c.undistort(u, v, x, y);
+  float r = p.roll_deg * DEG2RAD, t = p.tilt_down_deg * DEG2RAD;
+  float xr = x * cosf(r) - y * sinf(r), yr = x * sinf(r) + y * cosf(r);
+  float yl = yr * cosf(t) + sinf(t), zl = -yr * sinf(t) + cosf(t);
+  return atan2f(yl, hypotf(xr, zl)) * RAD2DEG;
+}
+
+struct DistanceConfig {
+  float face_width_m = 0.150f;
+  float face_height_m = 0.200f;
+  float ipd_m = 0.063f;
+  float person_height_m = 1.70f;
+  float sigma_face_width = 0.15f, sigma_face_height = 0.25f, sigma_ipd = 0.12f, sigma_body = 0.15f;
+  float min_px = 4.0f;
+  float face_above_ground_m = 1.60f;
+  float angle_sigma_deg = 1.0f, height_rel_sigma = 0.08f, min_depression_deg = 2.0f;
+  float rangefinder_beam_deg = 5.0f, rangefinder_rel_sigma = 0.05f;
+};
+
+inline float groundSigma(float dep_rad, const DistanceConfig &cfg, float extra = 0) {
+  float ang = cfg.angle_sigma_deg * DEG2RAD / fmaxf(1e-6f, sinf(dep_rad) * cosf(dep_rad));
+  return sqrtf(cfg.height_rel_sigma * cfg.height_rel_sigma + ang * ang + extra * extra);
+}
+
+inline void fuseInto(const float *d, const float *sig, int n, float &out, float &out_sigma) {
+  float num = 0, den = 0, iv = 0;
+  for (int i = 0; i < n; i++) {
+    if (isnan(d[i]) || sig[i] <= 0) continue;
+    float var = (sig[i] * d[i]) * (sig[i] * d[i]);
+    num += d[i] / var; den += 1 / var; iv += 1 / (sig[i] * sig[i]);
+  }
+  out = den > 0 ? num / den : NAN;
+  out_sigma = iv > 0 ? 1 / sqrtf(iv) : 0;
+}
+
+// face: may be null.  face_is_guess: face box was inferred (body box or keypoints).
+// person: may be null.  pose: camera height/tilt (method 2; pass an invalid pose to skip).
+// range_m: forward rangefinder reading or NAN.  aim: the face's aim (for the rangefinder beam check).
 inline Distances estimateDistances(const Camera &c, const Box *face, bool face_is_guess,
-                                   const Landmarks &lm, const Box *person, const DistanceConfig &cfg) {
+                                   const Landmarks &lm, const Box *person, const DistanceConfig &cfg,
+                                   const CameraPose &pose = CameraPose(), float range_m = NAN,
+                                   const Aim *aim = nullptr) {
   Distances r;
   for (int i = 0; i < M_COUNT; i++) { r.d[i] = NAN; r.sigma[i] = 0; }
+  r.ground = r.ground_h = NAN;
   if (face && !face_is_guess) {
     float fcx = face->x + face->w / 2, fcy = face->y + face->h / 2;
     if (face->w >= cfg.min_px) {
@@ -155,26 +212,49 @@ inline Distances estimateDistances(const Camera &c, const Box *face, bool face_i
     r.d[M_IPD] = angularDistance(cfg.ipd_m, c.angleBetween(lm.lx, lm.ly, lm.rx, lm.ry));
     r.sigma[M_IPD] = cfg.sigma_ipd;
   }
-  if (person && person->h >= cfg.min_px && person->y > 1 && person->y + person->h < c.height - 1) {
+  bool person_ok = person && person->h >= cfg.min_px;
+  if (person_ok && person->y > 1 && person->y + person->h < c.height - 1) {
     float pcx = person->x + person->w / 2;
     r.d[M_BODY_HEIGHT] = angularDistance(cfg.person_height_m, c.angleBetween(pcx, person->y, pcx, person->y + person->h));
     r.sigma[M_BODY_HEIGHT] = cfg.sigma_body;
   }
-  // best two by sigma, then fuse those two (same as Python with report_all_methods=False)
-  r.best[0] = r.best[1] = -1;
-  for (int i = 0; i < M_COUNT; i++) {
-    if (isnan(r.d[i])) continue;
-    if (r.best[0] < 0 || r.sigma[i] < r.sigma[r.best[0]]) { r.best[1] = r.best[0]; r.best[0] = i; }
-    else if (r.best[1] < 0 || r.sigma[i] < r.sigma[r.best[1]]) r.best[1] = i;
+  fuseInto(r.d, r.sigma, N_SIZE_METHODS, r.size, r.size_sigma);
+  if (r.size_sigma > 0 && r.size_sigma < 0.10f) r.size_sigma = 0.10f;  // cues share the person-size bias
+
+  // ---- method 2: ground plane
+  if (pose.valid && pose.height_m > 0) {
+    if (person_ok && person->y + person->h < c.height - 1) {
+      float dep = depressionDeg(c, person->x + person->w / 2, person->y + person->h, pose);
+      if (dep >= cfg.min_depression_deg) {
+        float g = pose.height_m / tanf(dep * DEG2RAD);
+        r.ground_h = g;
+        r.d[M_GROUND] = hypotf(g, pose.height_m - cfg.face_above_ground_m);
+        r.sigma[M_GROUND] = groundSigma(dep * DEG2RAD, cfg);
+      }
+    }
+    float dh = pose.height_m - cfg.face_above_ground_m;
+    if (isnan(r.d[M_GROUND]) && face && fabsf(dh) >= 1.0f) {
+      float dep = depressionDeg(c, face->x + face->w / 2, face->y + face->h / 2, pose);
+      if (dep * dh > 0 && fabsf(dep) >= cfg.min_depression_deg) {
+        float g = fabsf(dh) / tanf(fabsf(dep) * DEG2RAD);
+        r.ground_h = g;
+        r.d[M_GROUND_FACE] = hypotf(g, dh);
+        r.sigma[M_GROUND_FACE] = groundSigma(fabsf(dep) * DEG2RAD, cfg, 0.15f / fabsf(dh));
+      }
+    }
+    r.ground = !isnan(r.d[M_GROUND]) ? r.d[M_GROUND] : r.d[M_GROUND_FACE];
   }
-  float num = 0, den = 0;
-  for (int k = 0; k < 2; k++) {
-    int i = r.best[k];
-    if (i < 0) continue;
-    float var = (r.sigma[i] * r.d[i]) * (r.sigma[i] * r.d[i]);
-    if (var > 0) { num += r.d[i] / var; den += 1 / var; }
+  // ---- optional rangefinder
+  if (!isnan(range_m) && range_m > 0 && aim && fabsf(aim->yaw_deg) <= cfg.rangefinder_beam_deg / 2 &&
+      fabsf(aim->pitch_deg) <= cfg.rangefinder_beam_deg / 2) {
+    r.d[M_RANGE] = range_m; r.sigma[M_RANGE] = cfg.rangefinder_rel_sigma;
   }
-  r.fused = den > 0 ? num / den : NAN;
+  // ---- combined
+  float parts[3] = {r.size, r.ground, r.d[M_RANGE]};
+  float gs = !isnan(r.d[M_GROUND]) ? r.sigma[M_GROUND] : r.sigma[M_GROUND_FACE];
+  float sigs[3] = {r.size_sigma, gs, r.sigma[M_RANGE]};
+  float dummy;
+  fuseInto(parts, sigs, 3, r.combined, dummy);
   return r;
 }
 

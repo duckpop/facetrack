@@ -17,7 +17,18 @@ A single camera can't measure depth. Every method assumes a body part has an *av
 * The two methods are not fully independent: both scale with the focal length, so a wrong FOV biases both
   the same way. **Calibrate.**
 
-For real ranging, add a rangefinder (ToF/LiDAR) or use stereo.
+### Method 2 (ground plane) has different weaknesses, which is the point
+
+* It assumes **flat ground** between the drone and the person. Slopes, stairs, or a person on a roof or a hill break it.
+* Height above **takeoff** (barometer/GPS) drifts by 0.5–2 m. A downward rangefinder fixes that.
+* The camera tilt must be right: the airframe attitude plus the mount angle, or the gimbal attitude. A 1° error matters a lot at shallow angles.
+  When the drone is low and the person is far away, the error grows fast (the reported sigma shows this). It works best looking down at 15° or more.
+* It needs the **feet** in view (a body or pose model). The face fallback assumes a standing person whose face is 1.6 m above the ground.
+* Video and attitude data aren't time-synchronised. During fast manoeuvres, the attitude may be from slightly before or after the frame.
+
+When methods 1 and 2 disagree a lot, one of the assumptions above is broken. Log both and compare them.
+
+For true ranging, add a forward rangefinder (ToF/LiDAR, used automatically as the `rangefinder` cue) or use stereo.
 
 ## Angles
 
@@ -40,7 +51,7 @@ For real ranging, add a rangefinder (ToF/LiDAR) or use stereo.
 
 ## What has and hasn't been tested
 
-Tested (`pytest`, 30 tests):
+Tested (`pytest`, 40 tests):
 
 * Camera model maths: the FOV, sensor and pixel-pitch builders, crop/scale, and distortion inversion.
 * Angle and distance maths, using synthetic faces with known 3D positions (methods recover the truth within 2 %).
@@ -48,13 +59,15 @@ Tested (`pytest`, 30 tests):
 * SSCMA JSON parsing. The format comes from Seeed's protocol doc and driver source, not from a live module.
 * The C++ firmware core against Python (same numbers), and the whole sketch running on a PC with a fake
   Grove module, including MAVLink messages decoded with pymavlink.
+* Method 2 against synthetic scenes with known height, tilt and roll (within 1 %), and the ESP32 sketch reading
+  ATTITUDE and altitude from a fake flight controller.
 * Checkerboard calibration on synthetic images (recovered fx = 600.5 against a true value of 600).
 * The webcam app running on a still photo with the Haar detector.
 
 **Not tested here:**
 
 * A live webcam, the YuNet model (it couldn't be downloaded in the build environment), the real Grove Vision AI V2,
-  compiling with the ESP32 toolchain, the ROS 2 node inside a ROS install, and any flight. Expect small fixes on first contact with hardware.
+  compiling with the ESP32 toolchain, the `--mavlink` laptop link against SITL or a real FC, the ROS 2 node inside a ROS install, and any flight. Expect small fixes on first contact with hardware.
 
 ## Flying safely
 
