@@ -25,11 +25,36 @@ STALE_S = 1.0
 
 
 class FlightLink:  # pragma: no cover - needs a vehicle or SITL
-    def __init__(self, url: str, mount_tilt_down_deg: float = 0.0, baud: int = 57600):
+    def __init__(self, url: str, mount_tilt_down_deg: float = 0.0, baud: int = 57600, fly: bool = False,
+                 target_system: int = 1):
+        import os
+        os.environ.setdefault("MAVLINK20", "1")   # gimbal-manager messages are MAVLink 2 only
         from pymavlink import mavutil
+        self.mavutil = mavutil
         self.m = mavutil.mavlink_connection(url, baud=baud, source_system=255, source_component=191)
         self.mount = mount_tilt_down_deg
         self.v = {}
+        self.fly = fly
+        self.target_system = target_system
+        self._t0 = time.time()
+
+    def send_command(self, cmd) -> None:
+        """Body-frame velocity + yaw rate (same message as the ESP32 firmware).  ArduPilot obeys it
+        in GUIDED mode only and stops by itself ~3 s after commands stop.  Only with fly=True."""
+        if not self.fly:
+            return
+        ok = cmd is not None and cmd.valid
+        vx = cmd.forward_mps if ok else 0.0
+        vz = -cmd.climb_mps if ok else 0.0          # NED: +z is down
+        yaw_rate = math.radians(cmd.yaw_rate_dps) if ok else 0.0
+        mav = self.m.mav
+        mav.set_position_target_local_ned_send(
+            int((time.time() - self._t0) * 1000) & 0xFFFFFFFF, self.target_system, 1,
+            self.mavutil.mavlink.MAV_FRAME_BODY_OFFSET_NED, 0x05C7,   # 1479: velocity + yaw rate
+            0, 0, 0, vx, 0, vz, 0, 0, 0, 0, yaw_rate)
+        if ok and cmd.pitch_rate_dps:
+            mav.gimbal_manager_set_pitchyaw_send(self.target_system, 1, 0, 0, float("nan"), float("nan"),
+                                                 math.radians(cmd.pitch_rate_dps), float("nan"))
 
     def _set(self, k, val):
         self.v[k] = (val, time.time())

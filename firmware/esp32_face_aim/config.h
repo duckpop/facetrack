@@ -63,8 +63,21 @@
 #define DEADBAND_DEG 2.0f
 #define MAX_YAW_RATE_DPS 30.0f
 #define MAX_PITCH_RATE_DPS 20.0f
-#define HOLD_DISTANCE_M NAN    // e.g. 3.0f to keep 3 m away; NAN = yaw/pitch only
-#define MAX_SPEED_MPS 0.5f
+
+// Flight mode at boot (change live over USB serial: MODE FOLLOW / MODE TRIPOD / MODE GROUP):
+//   MODE_FOLLOW  lock onto the first person, follow at FOLLOW_DISTANCE_M, turn to search when lost
+//   MODE_TRIPOD  one person, turn + up/down only
+//   MODE_GROUP   centre everyone, turn + up/down only
+#define MODE_FOLLOW 0
+#define MODE_TRIPOD 1
+#define MODE_GROUP 2
+#ifndef DEFAULT_MODE
+#define DEFAULT_MODE MODE_TRIPOD
+#endif
+#define FOLLOW_DISTANCE_M 4.0f // follow mode keeps this distance (uses the distance estimate)
+#define FOLLOW_SPEED_MPS 0.5f  // follow mode top speed: slow
+#define MAX_ACCEL_MPS2 0.5f    // how fast speeds may change (smooth starts/stops)
+#define SEARCH_YAW_DPS 20.0f   // follow mode, person lost: turn on the spot at this rate (0 = off)
 
 // ---------------------------------------------------------------- output
 // Text output on USB serial is always on (one JSON line per frame).
@@ -78,10 +91,10 @@
 #define FC_TX_PIN 43           // XIAO ESP32S3 D6
 #define MAV_SYSID 1            // flight controller system id
 #define MAV_COMPID_SELF 191    // MAV_COMP_ID_ONBOARD_COMPUTER
-// PITCH_MODE: 0 = send pitch rate to a MAVLink gimbal; 1 = fixed camera,
-// turn pitch error into climb/descend; 2 = ignore pitch.
+// PITCH_MODE: what up/down error does.  1 = climb/descend the drone (default: "lift up
+// and down"); 0 = send a pitch rate to a MAVLink gimbal; 2 = ignore it.
 #ifndef PITCH_MODE
-#define PITCH_MODE 0
+#define PITCH_MODE 1
 #endif
 #define CLIMB_PER_DEG 0.03f    // m/s per degree of pitch error (PITCH_MODE 1)
 #define MAX_CLIMB_MPS 0.5f

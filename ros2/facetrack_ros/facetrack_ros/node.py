@@ -19,15 +19,22 @@ Method 2 (ground plane) needs camera height + tilt, from (first available):
   parameters       cam_height_m (> 0 enables), cam_tilt_deg, cam_roll_deg
 Optional ``forward_range`` (sensor_msgs/Range) is used as the rangefinder cue.
 
+Flight mode (parameter ``mode``, G key in the window, or a std_msgs/String on facetrack/set_mode):
+  follow  lock onto the first person, follow them slowly at follow_distance_m, turn to search when lost
+  tripod  one person, turn + up/down only; hand gestures (fingertip target, open-palm photo)
+  group   centre everyone, turn + up/down only; open-palm photo
+std_msgs/Empty on facetrack/reset_lock (or R in the window): follow the next person seen.
+
 Publishes (all under facetrack/):
   result       std_msgs/String               full JSON per frame (same as the laptop --json)
   aim          geometry_msgs/Vector3Stamped  x = yaw deg (+ right), y = pitch deg (+ up), z = distance m
   distance     geometry_msgs/Vector3Stamped  x = best distance, y = method 1 (size), z = method 2 (ground); NaN = n/a
-  cmd          geometry_msgs/Twist           angular.z yaw rate rad/s (+ = LEFT, REP-103),
-                                             angular.y pitch rate rad/s (+ = nose/camera DOWN), linear.x m/s
+  cmd          geometry_msgs/Twist           angular.z yaw rate rad/s (+ = LEFT, REP-103), linear.z climb m/s
+                                             (+ = up), linear.x forward m/s (follow mode only),
+                                             angular.y gimbal pitch rate rad/s (+ = DOWN; vertical:=gimbal)
   debug_image  sensor_msgs/Image             annotated frame, scaled by debug_scale (webcam/image input)
   debug_image/compressed  sensor_msgs/CompressedImage  same, JPEG (much lighter for rqt_image_view)
-  pointed      geometry_msgs/Vector3Stamped  x = yaw deg, y = pitch deg to the spot a pointing hand marks
+  finger       geometry_msgs/Vector3Stamped  x = yaw deg, y = pitch deg of a pointing fingertip (tripod)
   photo        std_msgs/String               path of each photo taken with the open-palm gesture
 
 Parameter ``show_window`` (webcam/image input) opens an OpenCV window with the
@@ -47,7 +54,7 @@ from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy
 from sensor_msgs.msg import CameraInfo, CompressedImage, Image, Range
-from std_msgs.msg import String
+from std_msgs.msg import Empty, String
 
 from facetrack import AimController, CameraModel, ControlConfig, FaceTrackPipeline, PipelineConfig
 from facetrack.cli.common import result_json
@@ -77,11 +84,16 @@ class FaceTrackNode(Node):
         d("detector", "auto")             # auto | yunet | haar
         d("yunet_model", "")
         d("persons", False)               # HOG body detector: body-height cue + feet for method 2
-        d("target_mode", "sticky")        # sticky | group | largest | closest
+        d("mode", "tripod")               # follow | tripod | group
+        d("target_mode", "")              # old name for mode
         d("face_width_m", 0.150)
         d("ipd_m", 0.063)
         d("person_height_m", 1.70)
-        d("hold_distance_m", 0.0)         # > 0: controller also moves forward/back
+        d("follow_distance_m", 4.0)       # follow mode keeps this distance
+        d("follow_speed_mps", 0.5)        # follow mode top speed (slow)
+        d("accel_mps2", 0.5)              # how fast speeds may change (smaller = smoother)
+        d("search_yaw_dps", 20.0)         # follow mode: turn rate while looking for a lost person (0 = off)
+        d("vertical", "climb")            # climb | gimbal | off: what up/down error drives
         d("max_yaw_rate_dps", 30.0)
         d("cam_height_m", 0.0)
         d("cam_tilt_deg", 0.0)
@@ -96,7 +108,7 @@ class FaceTrackNode(Node):
         d("width", 1280)
         d("height", 720)
         d("fps", 30.0)
-        d("gestures", True)               # hand gestures (needs mediapipe): point = mark a spot, open palm = photo
+        d("gestures", True)               # hand gestures (needs mediapipe), per mode: tripod point+photo, group photo
         d("photo_dir", "~/facetrack_photos")
         d("gesture_model", "")
         d("fourcc", "")                   # webcam pixel format: "" = try MJPG first, or MJPG / YUYV
@@ -106,16 +118,17 @@ class FaceTrackNode(Node):
         declare_camera_params(self)
         p = lambda n: self.get_parameter(n).value  # noqa: E731
 
-        cfg = PipelineConfig(target_mode=p("target_mode"))
+        cfg = PipelineConfig(mode=p("target_mode") or p("mode"))
         cfg.distance.face_width_m = p("face_width_m")
         cfg.distance.ipd_m = p("ipd_m")
         cfg.distance.person_height_m = p("person_height_m")
         if p("cam_height_m") > 0:
             cfg.default_pose = CameraPose(p("cam_height_m"), p("cam_tilt_deg"), p("cam_roll_deg"))
         self.cfg = cfg
-        hd = p("hold_distance_m")
-        self.ctl = AimController(ControlConfig(hold_distance_m=hd if hd > 0 else None,
-                                               max_yaw_rate_dps=p("max_yaw_rate_dps")))
+        self.ctl = AimController(ControlConfig(
+            follow_distance_m=p("follow_distance_m"), max_speed_mps=p("follow_speed_mps"),
+            max_accel_mps2=p("accel_mps2"), search_yaw_dps=p("search_yaw_dps"), vertical=p("vertical"),
+            max_yaw_rate_dps=p("max_yaw_rate_dps")))
         self.pipe = None
         self.info_cam = None
         self.v = {}   # live inputs: name -> (value, time)
@@ -127,12 +140,14 @@ class FaceTrackNode(Node):
         self.pub_cmd = pub(Twist, "facetrack/cmd", 10)
         self.pub_dbg = pub(Image, "facetrack/debug_image", 1)
         self.pub_dbg_c = pub(CompressedImage, "facetrack/debug_image/compressed", 1)
-        self.pub_pointed = pub(Vector3Stamped, "facetrack/pointed", 10)
+        self.pub_finger = pub(Vector3Stamped, "facetrack/finger", 10)
         self.pub_photo = pub(String, "facetrack/photo", 10)
         self.stats = {"n": 0, "det_ms": 0.0, "t0": time.monotonic()}
         self.gest = None
 
         sub = self.create_subscription
+        sub(String, "facetrack/set_mode", lambda m: self.set_mode(m.data.strip()), 10)
+        sub(Empty, "facetrack/reset_lock", lambda m: self.reset_lock(), 10)
         sub(PoseStamped, "vehicle_pose", self.on_vehicle_pose, qos_profile_sensor_data)
         sub(Range, "altitude_range", lambda m: self._range("agl", m), qos_profile_sensor_data)
         sub(Range, "forward_range", lambda m: self._range("fwd", m), qos_profile_sensor_data)
@@ -150,7 +165,7 @@ class FaceTrackNode(Node):
                 hands = try_make_hands(p("gesture_model") or None, log=self.get_logger().warning)
                 if hands is not None:
                     self.gest = GestureEngine(hands, p("photo_dir"), p("detect_width"))
-                    self.get_logger().info(f"hand gestures on: point = mark a spot, hold an open palm = photo "
+                    self.get_logger().info(f"hand gestures on (tripod: point + palm photo, group: palm photo) "
                                            f"(saved to {self.gest.photo_dir})")
         if self.mode == "image":
             # Keep only the newest frame: if detection is slower than the camera we skip
@@ -227,7 +242,25 @@ class FaceTrackNode(Node):
             return camera_from_params(self, w, h)
         return CameraModel.from_preset("grove_vai_v2_ov5647_62", w, h)
 
-    def _run(self, cam, dets, header, pointed_px=None, gres=None, photo=None):
+    def set_mode(self, mode: str) -> None:
+        from facetrack.pipeline import normalize_mode
+        try:
+            mode = normalize_mode(mode)
+        except ValueError as e:
+            self.get_logger().error(str(e))
+            return
+        if self.pipe is not None:
+            self.pipe.set_mode(mode)
+        else:
+            self.cfg.mode = mode
+        self.get_logger().info(f"mode: {mode}")
+
+    def reset_lock(self) -> None:
+        if self.pipe is not None:
+            self.pipe.reset_lock()
+        self.get_logger().info("lock cleared: following the next person seen")
+
+    def _run(self, cam, dets, header, finger_px=None, gres=None, photo=None):
         if self.pipe is None:
             self.pipe = FaceTrackPipeline(cam, self.cfg)
             self.get_logger().info(f"camera {cam.name}: {cam.width}x{cam.height}, HFOV {cam.hfov_deg:.1f} deg")
@@ -235,8 +268,8 @@ class FaceTrackNode(Node):
             self.pipe.set_camera(cam)
         t = header.stamp.sec + header.stamp.nanosec * 1e-9
         pose = self.current_pose()
-        res = self.pipe.process(dets, t, pose, self._get("fwd"), pointed_px)
-        cmd = self.ctl.update(res.target, res.target_distance_m, t)
+        res = self.pipe.process(dets, t, pose, self._get("fwd"), finger_px)
+        cmd = self.ctl.update(res.target, res.target_distance_m, t, res.mode, res.search_dir)
         self._publish(res, cmd, header, gres, photo)
         return res, cmd
 
@@ -312,12 +345,16 @@ class FaceTrackNode(Node):
     def _process_frame(self, img, cam, header):
         t0 = time.monotonic()
         dets = self._detect(img)
+        if self.cfg.mode == "follow":
+            from facetrack.appearance import add_signatures
+            add_signatures(img, dets)   # clothes colours: recognise the followed person after a loss
         gres = photo = None
         if self.gest is not None:
+            from facetrack.pipeline import mode_gestures
             t = header.stamp.sec + header.stamp.nanosec * 1e-9
-            gres, photo = self.gest.step(img, t, [d.bbox for d in dets])
+            gres, photo = self.gest.step(img, t, mode_gestures(self.cfg.mode))
         self.stats["det_ms"] += (time.monotonic() - t0) * 1000
-        res, cmd = self._run(cam, dets, header, gres.pointed_px if gres else None, gres, photo)
+        res, cmd = self._run(cam, dets, header, gres.finger_px if gres else None, gres, photo)
         self._debug_outputs(img, res, cmd, header, gres)
         st = self.stats
         st["n"] += 1
@@ -348,15 +385,15 @@ class FaceTrackNode(Node):
         if self.gest is not None:
             self.gest.overlay(vis, gres, header.stamp.sec + header.stamp.nanosec * 1e-9)
         if show:
-            cv2.putText(vis, f"mode: {self.cfg.target_mode}  (G = switch, Q = close window)", (8, 22),
+            cv2.putText(vis, f"mode: {self.cfg.mode}  (G = switch, R = new person, Q = close)", (8, 22),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2, cv2.LINE_AA)
             cv2.imshow("facetrack", vis)
             key = cv2.waitKey(1) & 0xFF
             if key in (ord("g"), ord("G")):
-                from facetrack.pipeline import TARGET_MODES
-                i = TARGET_MODES.index(self.cfg.target_mode)
-                self.cfg.target_mode = TARGET_MODES[(i + 1) % len(TARGET_MODES)]
-                self.get_logger().info(f"target mode: {self.cfg.target_mode}")
+                from facetrack.pipeline import MODES
+                self.set_mode(MODES[(MODES.index(self.cfg.mode) + 1) % len(MODES)])
+            elif key in (ord("r"), ord("R")):
+                self.reset_lock()
             elif key in (ord("q"), ord("Q")):
                 cv2.destroyAllWindows()
                 self.set_parameters([rclpy.parameter.Parameter("show_window", value=False)])
@@ -392,11 +429,11 @@ class FaceTrackNode(Node):
     # ---------------------------------------------------------------- outputs
     def _publish(self, res, cmd, header, gres=None, photo=None):
         self.pub_json.publish(String(data=result_json(res, cmd, gres, photo)))
-        if res.pointed is not None:
+        if res.finger is not None:
             v = Vector3Stamped()
             v.header = header
-            v.vector.x, v.vector.y, v.vector.z = res.pointed.yaw_deg, res.pointed.pitch_deg, NAN
-            self.pub_pointed.publish(v)
+            v.vector.x, v.vector.y, v.vector.z = res.finger.yaw_deg, res.finger.pitch_deg, NAN
+            self.pub_finger.publish(v)
         if photo:
             self.pub_photo.publish(String(data=photo))
             self.get_logger().info(f"photo saved: {photo}")
@@ -419,6 +456,7 @@ class FaceTrackNode(Node):
             tw.angular.z = -math.radians(cmd.yaw_rate_dps)    # REP-103: +z = counter-clockwise (turn left)
             tw.angular.y = -math.radians(cmd.pitch_rate_dps)  # REP-103: +y = nose down
             tw.linear.x = cmd.forward_mps
+            tw.linear.z = cmd.climb_mps
         self.pub_cmd.publish(tw)
 
     def destroy_node(self):

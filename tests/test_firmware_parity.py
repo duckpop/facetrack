@@ -109,9 +109,10 @@ def test_sketch_mavlink_messages(built):
     sp = [x for x in msgs if x.get_type() == "SET_POSITION_TARGET_LOCAL_NED"]
     assert sp[0].coordinate_frame == 9 and sp[0].type_mask == 1479
     assert sp[0].yaw_rate > 0                       # face is right of centre -> yaw right
-    assert sp[-1].yaw_rate == 0                     # target lost -> stop turning
-    gp = [x for x in msgs if x.get_type() == "GIMBAL_MANAGER_SET_PITCHYAW"]
-    assert gp[0].pitch_rate > 0 and math.isnan(gp[0].pitch)
+    assert sp[1].vz < 0                             # face above centre -> climb (NED: -z = up), eased in
+    assert sp[-1].yaw_rate == 0 and sp[-1].vz == 0  # target lost (tripod mode) -> stop
+    assert sp[0].vx == 0                            # tripod: never forward/back
+    assert not [x for x in msgs if x.get_type() == "GIMBAL_MANAGER_SET_PITCHYAW"]   # PITCH_MODE 1: no gimbal
 
 
 def test_sketch_method2_from_flight_controller(built):
@@ -149,3 +150,47 @@ def test_sketch_group_mode_matches_python(built):
     a = aim_at(cam, ub.center)
     assert d["yaw_deg"] == pytest.approx(a.yaw_deg, abs=2e-3)
     assert d["pitch_deg"] == pytest.approx(a.pitch_deg, abs=2e-3)
+
+
+def test_controller_parity(built):
+    """Same command sequence from the C++ and the Python controller (all modes, slew, search)."""
+    from facetrack.control import AimController, ControlConfig
+    from facetrack.types import Aim
+    modes = ["follow", "tripod", "group"]
+    seq = []
+    t = 0.0
+    for mode in (0, 1, 2):
+        for i in range(12):
+            seq.append((mode, 1, 10.0 - i, 6.0 - 0.8 * i, 9.0 - 0.4 * i if i % 4 else float("nan"), t, 0))
+            t += 0.1
+        t += 0.05                                   # keep away from the exact 0.5 s timeout (float vs double)
+        for i in range(10):                         # target gone: follow searches left after 0.5 s
+            seq.append((mode, 0, 0, 0, float("nan"), t, -1))
+            t += 0.1
+    for vertical, vname in ((0, "climb"), (1, "gimbal")):
+        inp = "".join(f"{m} {h} {y} {p} {d} {tt} {sd}\n" for m, h, y, p, d, tt, sd in seq)
+        out = subprocess.run([os.path.join(built, "ctlparity"), str(vertical)], input=inp, capture_output=True,
+                             text=True, check=True).stdout.split("\n")
+        ctl = AimController(ControlConfig(vertical=vname))
+        for (m, h, y, p, d, tt, sd), line in zip(seq, out):
+            aim = Aim((0, 0), (0, 0), (0, 0), y, p, "") if h else None
+            c = ctl.update(aim, None if math.isnan(d) else d, tt, modes[m], sd)
+            got = line.split()
+            exp = [int(c.valid), c.yaw_rate_dps, c.pitch_rate_dps, c.forward_mps, c.climb_mps, int(c.searching)]
+            for g, e in zip(got, exp):
+                assert float(g) == pytest.approx(e, abs=1e-4), (vname, m, tt, got, exp)
+        assert any(ln.endswith(" 1") for ln in out if ln)   # the search actually happened
+
+
+def test_sketch_follow_mode_searches_and_ignores_strangers(built):
+    # lock onto a face left of centre, it vanishes while two strangers are in view -> lost, search left
+    script = ("S MODE FOLLOW\n" + "B 60 96 30 36 90 0\n" * 3 +
+              "B 150 60 30 36 90 0 170 140 30 36 90 0\n" * 8)
+    lines = [d for d in _run_sim(built, "sim_face", script) if "target" in d]
+    assert lines[1]["mode"] == "follow" and lines[1]["target"] == "face"   # [0]: frame before the command
+    last = lines[-1]
+    assert last["target"] == "lost" and last["search"] == "left"
+    assert last["cmd"]["searching"] is True and last["cmd"]["yaw_rate_dps"] < 0
+    # one person alone in view -> taken back
+    d = [x for x in _run_sim(built, "sim_face", script + "B 150 60 30 36 90 0\n") if "target" in x][-1]
+    assert d["target"] == "face"

@@ -26,6 +26,7 @@ class String {
     s = a == std::string::npos ? "" : s.substr(a, b - a + 1);
   }
   bool startsWith(const char *p) const { return s.rfind(p, 0) == 0; }
+  void toUpperCase() { for (auto &ch : s) ch = (char)toupper((unsigned char)ch); }
   String substring(size_t i) const { return String(s.substr(i)); }
   float toFloat() const { return (float)atof(s.c_str()); }
 };

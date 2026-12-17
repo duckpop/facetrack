@@ -1,11 +1,8 @@
 """Hand gestures from 21 hand landmarks (MediaPipe layout).  Pure Python.
 
-* pointing:  index finger straight, middle/ring/pinky curled.  A 2D ray from the
-             index knuckle through the fingertip is extended across the image.
-             If it crosses a detected face/person box, that person is the pointed
-             spot; otherwise the spot is ``reach`` finger-lengths past the tip.
-             This is a 2D approximation: the image has no depth, so it shows the
-             direction you point in the picture, not the exact 3D spot.
+* pointing:  index finger straight, middle/ring/pinky curled.  The fingertip
+             becomes an extra target point: in tripod mode the camera centres
+             the box around the person *and* the fingertip (see pipeline.py).
 * open palm: all four fingers straight (or the model's "Open_Palm" label).
              Held for ``hold_s`` seconds -> take a photo (once per palm, with a cooldown).
 
@@ -19,7 +16,7 @@ import math
 from dataclasses import dataclass, field
 from typing import List, Optional, Sequence, Tuple
 
-from .types import BBox, Point
+from .types import Point
 
 FINGERS = {"index": (5, 6, 7, 8), "middle": (9, 10, 11, 12), "ring": (13, 14, 15, 16), "pinky": (17, 18, 19, 20)}
 
@@ -34,11 +31,10 @@ class Hand:
 
 @dataclass
 class GestureConfig:
-    reach: float = 6.0              # how far past the fingertip (in finger lengths) when no person is hit
     hold_s: float = 0.6             # open palm must be held this long to take a photo
     cooldown_s: float = 3.0         # minimum time between photos
     point_frames: int = 3           # pointing must be seen this many frames in a row
-    smooth: float = 0.4             # EMA for the pointed spot (1 = none)
+    smooth: float = 0.5             # EMA for the fingertip position (1 = none)
 
 
 @dataclass
@@ -46,9 +42,7 @@ class GestureResult:
     hands: List[Hand] = field(default_factory=list)
     gestures: List[str] = field(default_factory=list)   # per hand: "point", "open_palm" or ""
     pointing: bool = False
-    ray: Optional[Tuple[Point, Point]] = None            # fingertip -> where the ray leaves the image
-    pointed_px: Optional[Point] = None                   # the marked spot
-    pointed_hit: Optional[int] = None                    # index of the box the ray hits, if any
+    finger_px: Optional[Point] = None                    # smoothed tip of the pointing index finger
     photo: bool = False                                  # True on the frame a photo should be taken
     palm_progress: float = 0.0                           # 0..1 while an open palm is being held
 
@@ -86,33 +80,6 @@ def classify(hand: Hand) -> str:
     return ""
 
 
-def ray_box_hit(origin: Point, d: Point, box: BBox) -> Optional[float]:
-    """Distance along the ray (unit direction d) to the box, or None (slab method)."""
-    tmin, tmax = 0.0, float("inf")
-    for o, v, lo, hi in ((origin[0], d[0], box.x, box.x2), (origin[1], d[1], box.y, box.y2)):
-        if abs(v) < 1e-9:
-            if o < lo or o > hi:
-                return None
-            continue
-        t1, t2 = (lo - o) / v, (hi - o) / v
-        tmin, tmax = max(tmin, min(t1, t2)), min(tmax, max(t1, t2))
-    return tmin if tmin <= tmax else None
-
-
-def ray_exit(origin: Point, d: Point, w: int, h: int) -> Point:
-    ts = []
-    if d[0] > 1e-9:
-        ts.append((w - 1 - origin[0]) / d[0])
-    elif d[0] < -1e-9:
-        ts.append(-origin[0] / d[0])
-    if d[1] > 1e-9:
-        ts.append((h - 1 - origin[1]) / d[1])
-    elif d[1] < -1e-9:
-        ts.append(-origin[1] / d[1])
-    t = max(0.0, min(ts)) if ts else 0.0
-    return (origin[0] + d[0] * t, origin[1] + d[1] * t)
-
-
 class GestureTracker:
     def __init__(self, cfg: Optional[GestureConfig] = None):
         self.cfg = cfg or GestureConfig()
@@ -122,38 +89,30 @@ class GestureTracker:
         self._palm_fired = False
         self._last_photo = -1e9
 
-    def update(self, hands: List[Hand], boxes: Sequence[BBox], size: Tuple[int, int], t: float) -> GestureResult:
+    def update(self, hands: List[Hand], size: Tuple[int, int], t: float,
+               allow: Sequence[str] = ("point", "photo")) -> GestureResult:
+        """allow: which gestures are active ("point", "photo"); depends on the flight mode."""
         cfg, (w, h) = self.cfg, size
         res = GestureResult(hands=hands, gestures=[classify(hd) for hd in hands])
 
         # ---- pointing (first pointing hand wins)
-        idx = next((i for i, g in enumerate(res.gestures) if g == "point"), None)
+        idx = None
+        if "point" in allow:
+            idx = next((i for i, g in enumerate(res.gestures) if g == "point"), None)
         self._point_count = self._point_count + 1 if idx is not None else 0
         if idx is not None and self._point_count >= cfg.point_frames:
-            lm = hands[idx].landmarks
-            base, tip = lm[5], lm[8]
-            flen = _d(base, tip)
-            if flen > 1e-6:
-                d = ((tip[0] - base[0]) / flen, (tip[1] - base[1]) / flen)
-                res.pointing = True
-                res.ray = (tip, ray_exit(tip, d, w, h))
-                hits = [(ray_box_hit(tip, d, b), i) for i, b in enumerate(boxes)]
-                hits = [(t_, i) for t_, i in hits if t_ is not None and not boxes[i].contains(tip)]
-                if hits:
-                    _, res.pointed_hit = min(hits)
-                    spot = boxes[res.pointed_hit].center
-                else:
-                    spot = (tip[0] + d[0] * cfg.reach * flen, tip[1] + d[1] * cfg.reach * flen)
-                spot = (min(max(spot[0], 0.0), w - 1.0), min(max(spot[1], 0.0), h - 1.0))
-                a = cfg.smooth
-                self._spot = spot if self._spot is None else (a * spot[0] + (1 - a) * self._spot[0],
-                                                              a * spot[1] + (1 - a) * self._spot[1])
-                res.pointed_px = self._spot
+            tip = hands[idx].landmarks[8]
+            tip = (min(max(tip[0], 0.0), w - 1.0), min(max(tip[1], 0.0), h - 1.0))
+            a = cfg.smooth
+            self._spot = tip if self._spot is None else (a * tip[0] + (1 - a) * self._spot[0],
+                                                         a * tip[1] + (1 - a) * self._spot[1])
+            res.pointing = True
+            res.finger_px = self._spot
         if not res.pointing:
             self._spot = None
 
         # ---- open palm -> photo
-        if "open_palm" in res.gestures:
+        if "photo" in allow and "open_palm" in res.gestures:
             if self._palm_since is None:
                 self._palm_since = t
             held = t - self._palm_since

@@ -92,6 +92,9 @@ class Detection:
     score: float = 1.0
     label: str = "face"
     landmarks: Dict[str, Point] = field(default_factory=dict)
+    # Optional appearance signature (normalised colour histogram of the clothes, see
+    # appearance.py).  Lets follow mode recognise its person again after losing them.
+    appearance: Optional[Tuple[float, ...]] = None
 
 
 @dataclass
@@ -145,11 +148,14 @@ class FrameResult:
     faces: List[FaceResult]
     group: Optional[GroupResult]
     target: Optional[Aim]            # the aim the controller should follow
-    target_kind: str                 # "none", "face:<id>", "group"
+    target_kind: str                 # "none", "face:<id>", "face:<id>+finger", "group", "lost"
     target_distance_m: Optional[float]
     target_distance_size_m: Optional[float] = None     # method 1 for the target
     target_distance_ground_m: Optional[float] = None   # method 2 for the target
-    pointed: Optional[Aim] = None                      # spot marked by a pointing hand, if any
+    finger: Optional[Aim] = None                       # tip of a pointing finger (tripod mode), if any
+    mode: str = "tripod"                               # follow | tripod | group
+    target_bbox: Optional[BBox] = None                 # the box being centred
+    search_dir: int = 0                                # follow mode, target lost: +1 turn right, -1 left
 
     def to_dict(self) -> dict:
         return asdict(self)

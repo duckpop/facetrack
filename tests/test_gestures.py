@@ -4,7 +4,8 @@ import os
 import pytest
 
 from facetrack import BBox, CameraModel, Detection, FaceTrackPipeline, PipelineConfig
-from facetrack.gestures import GestureConfig, GestureTracker, Hand, classify, ray_box_hit
+from facetrack.gestures import GestureConfig, GestureTracker, Hand, classify
+from facetrack.pipeline import mode_gestures
 
 
 def make_hand(extended, wrist=(300, 400), up=(0.0, -1.0), scale=1.0):
@@ -40,35 +41,27 @@ def test_classify_point_palm_fist():
     assert classify(make_hand({"index"}, up=(1.0, 0.2))) == "point"
 
 
-def test_ray_box_hit():
-    assert ray_box_hit((0, 0), (1, 0), BBox(10, -5, 10, 10)) == pytest.approx(10)
-    assert ray_box_hit((0, 0), (-1, 0), BBox(10, -5, 10, 10)) is None
-    assert ray_box_hit((0, 0), (0, 1), BBox(10, -5, 10, 10)) is None
+def test_pointing_marks_the_fingertip_after_a_few_frames():
+    g = GestureTracker(GestureConfig(point_frames=3, smooth=1.0))
+    hand = make_hand({"index"}, wrist=(600, 600), up=(0.0, -1.0))
+    assert g.update([hand], (1280, 720), 0.0).finger_px is None
+    assert g.update([hand], (1280, 720), 0.1).finger_px is None
+    r = g.update([hand], (1280, 720), 0.2)
+    assert r.pointing and r.finger_px == pytest.approx(hand.landmarks[8])
+    assert g.update([make_hand(set())], (1280, 720), 0.3).finger_px is None   # fist: stops
 
 
-def test_pointing_marks_the_person_hit_by_the_ray():
-    g = GestureTracker(GestureConfig(point_frames=1, smooth=1.0))
-    hand = make_hand({"index"}, wrist=(200, 400), up=(1.0, 0.0))     # pointing right
-    tip = hand.landmarks[8]
-    target = BBox(900, tip[1] - 40, 80, 80)
-    other = BBox(600, 50, 60, 60)                                      # not on the ray
-    r = g.update([hand], [other, target], (1280, 720), 0.0)
-    assert r.pointing and r.pointed_hit == 1
-    assert r.pointed_px == pytest.approx(target.center)
-    assert r.ray[1][0] == pytest.approx(1279, abs=1)                   # ray drawn to the image edge
-
-
-def test_pointing_without_person_uses_reach_and_needs_a_few_frames():
-    g = GestureTracker(GestureConfig(point_frames=3, smooth=1.0, reach=4.0))
-    hand = make_hand({"index"}, wrist=(600, 600), up=(0.0, -1.0))     # pointing up
-    assert g.update([hand], [], (1280, 720), 0.0).pointed_px is None
-    assert g.update([hand], [], (1280, 720), 0.1).pointed_px is None
-    r = g.update([hand], [], (1280, 720), 0.2)
-    base, tip = hand.landmarks[5], hand.landmarks[8]
-    flen = math.dist(base, tip)
-    assert r.pointed_px[0] == pytest.approx(tip[0], abs=1e-6)
-    assert r.pointed_px[1] == pytest.approx(tip[1] - 4.0 * flen)
-    assert g.update([make_hand(set())], [], (1280, 720), 0.3).pointed_px is None   # fist: stops
+def test_gestures_per_mode():
+    assert mode_gestures("follow") == ()
+    assert set(mode_gestures("tripod")) == {"point", "photo"}
+    assert mode_gestures("group") == ("photo",)
+    # group: pointing is ignored, the palm photo still works
+    g = GestureTracker(GestureConfig(point_frames=1, hold_s=0.0))
+    assert not g.update([make_hand({"index"})], (640, 480), 0.0, mode_gestures("group")).pointing
+    assert g.update([make_hand({"index", "middle", "ring", "pinky"})], (640, 480), 0.1, ("photo",)).photo
+    # follow: nothing
+    g = GestureTracker(GestureConfig(point_frames=1, hold_s=0.0))
+    assert not g.update([make_hand({"index", "middle", "ring", "pinky"})], (640, 480), 0.0, ()).photo
 
 
 def test_open_palm_photo_debounce_and_cooldown():
@@ -78,7 +71,7 @@ def test_open_palm_photo_debounce_and_cooldown():
     t = 0.0
     def step(h):
         nonlocal t
-        r = g.update([h], [], (640, 480), t)
+        r = g.update([h], (640, 480), t)
         shots.append(r.photo)
         t += 0.1
         return r
@@ -98,16 +91,25 @@ def test_open_palm_photo_debounce_and_cooldown():
     assert sum(shots) == 2
 
 
-def test_pointed_target_mode():
+def test_finger_and_person_are_centred_together_in_tripod_mode():
     cam = CameraModel.from_fov(1280, 720, hfov_deg=70)
-    pipe = FaceTrackPipeline(cam, PipelineConfig(target_mode="pointed"))
+    pipe = FaceTrackPipeline(cam, PipelineConfig(mode="tripod"))
     face = Detection(BBox(600, 300, 80, 100), 0.9)
     pipe.process([face], 0.0)
-    res = pipe.process([face], 0.1, pointed_px=(1000.0, 200.0))
-    assert res.target_kind == "pointed" and res.target.yaw_deg > 0 and res.target.pitch_deg > 0
-    assert res.pointed is res.target
-    res = pipe.process([face], 0.2)
-    assert res.target_kind == "none"
+    res = pipe.process([face], 0.1, finger_px=(1000.0, 200.0))
+    assert res.target_kind.endswith("+finger")
+    box = res.target_bbox
+    assert box.x2 == pytest.approx(1000) and box.y == pytest.approx(200)
+    assert res.target.center_px == pytest.approx(box.center)
+    assert res.finger is not None and res.finger.yaw_deg > 0
+    # a finger but no person: no tracking
+    res = pipe.process([], 0.2, finger_px=(1000.0, 200.0))
+    assert res.target is None and res.target_kind == "none"
+    # group mode ignores the finger
+    pipe.set_mode("group")
+    pipe.process([face], 0.3)
+    res = pipe.process([face], 0.4, finger_px=(1000.0, 200.0))
+    assert res.target_kind == "group" and res.finger is None
 
 
 MODEL = os.path.expanduser("~/.cache/facetrack/gesture_recognizer.task")
@@ -123,8 +125,8 @@ def test_mediapipe_pointing_image():
     img = cv2.imread(IMG)
     r = None
     for i in range(4):
-        r, _ = eng.step(img, i * 0.05, [])
+        r, _ = eng.step(img, i * 0.05)
     assert r.gestures == ["point"] and r.pointing
     tip = r.hands[0].landmarks[8]
-    assert r.pointed_px[1] < tip[1]            # finger points up -> spot is above the fingertip
+    assert r.finger_px == pytest.approx(tip, abs=15)
     eng.hands.close()

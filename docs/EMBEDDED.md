@@ -87,11 +87,20 @@ Each JSON line then includes `method1_size_m`, `method2_ground_m`, `ground_dista
 
 * `HEARTBEAT` at 1 Hz (type `ONBOARD_CONTROLLER`).
 * `SET_POSITION_TARGET_LOCAL_NED` every frame, in `MAV_FRAME_BODY_OFFSET_NED` with `type_mask = 1479`
-  (velocity + yaw rate): `yaw_rate` turns toward the target, and `vx` holds distance if `HOLD_DISTANCE_M` is set.
+  (velocity + yaw rate): `yaw_rate` turns toward the target, `vz` climbs/descends (`PITCH_MODE 1`, the default),
+  and `vx` keeps `FOLLOW_DISTANCE_M` in follow mode only.
   ArduPilot Copter obeys this **only in GUIDED mode** and stops by itself if commands stop for about 3 s.
-  When the target is lost, the sketch sends zero rates, so the drone hovers.
-* `PITCH_MODE 0`: `GIMBAL_MANAGER_SET_PITCHYAW` with a pitch rate (needs a MAVLink gimbal manager on the FC).
-  `PITCH_MODE 1`: fixed camera, so pitch error becomes climb/descend velocity. `PITCH_MODE 2`: pitch is ignored.
+  When the target is lost, the sketch sends zero rates, so the drone hovers; in follow mode it turns on the spot
+  at `SEARCH_YAW_DPS` toward where the person was last seen.
+* `PITCH_MODE 1` (default): up/down error becomes climb/descend. `PITCH_MODE 0`: `GIMBAL_MANAGER_SET_PITCHYAW`
+  with a pitch rate (needs a MAVLink gimbal manager on the FC). `PITCH_MODE 2`: ignored.
+
+## Flight modes on the ESP32
+
+`DEFAULT_MODE` in `config.h`, or over USB serial: `MODE FOLLOW`, `MODE TRIPOD`, `MODE GROUP`, and `RESET`
+(follow: pick a new person). Same behaviour as Python, except follow mode can't see clothes colours on the ESP32,
+so after losing its person it only takes someone back when exactly one person is in view. Hand gestures need a
+camera image and a hand model, so they don't run on the Grove/ESP32.
 
 `firmware/host_test/` compiles the real sketch on a PC against a fake Grove module and checks the
 MAVLink bytes with pymavlink (`pytest tests/test_firmware_parity.py`).

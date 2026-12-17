@@ -61,7 +61,10 @@ Useful options (add any of them to the line above):
 | `persons:=true` | also detect bodies: adds the body-height cue and lets method 2 see the feet (**much** slower, a few fps) |
 | `detect_width:=480` | run the detector on a smaller copy of the frame (default 640): faster, but finds fewer far-away faces |
 | `cam_height_m:=1.1 cam_tilt_deg:=10` | camera height and tilt, which turns on **method 2** (ground plane) |
-| `target_mode:=group` | aim at the middle of the box around everyone (magenta box), instead of following one person. Press **G** in the live window to switch modes |
+| `mode:=follow` / `mode:=tripod` / `mode:=group` | the flight mode (see the README's "Flight modes"; default tripod). Press **G** in the live window to switch, **R** to make follow mode pick a new person |
+| `follow_distance_m:=5 follow_speed_mps:=0.3` | follow mode: distance to keep and top speed |
+| `search_yaw_dps:=15` | follow mode: how fast to turn while looking for a lost person (0 = don't turn) |
+| `vertical:=gimbal` | send up/down error to a gimbal (`angular.y`) instead of climbing (`linear.z`, default) |
 | `width:=640 height:=480` | lower camera resolution: many webcams only do 30 fps at 640×480 (check with `v4l2-ctl --list-formats-ext`) |
 | `fourcc:=MJPG` or `fourcc:=YUYV` | force the webcam's pixel format |
 
@@ -97,16 +100,16 @@ A value of `.nan` means "not available". For example, method 2 shows `.nan` unti
 | `/facetrack/result` | `std_msgs/String` | full JSON per frame: every face, all cues, group, command |
 | `/facetrack/distance` | `geometry_msgs/Vector3Stamped` | x best, y method 1 (body size), z method 2 (ground plane) |
 | `/facetrack/aim` | `geometry_msgs/Vector3Stamped` | x yaw deg, y pitch deg, z distance |
-| `/facetrack/cmd` | `geometry_msgs/Twist` | `angular.z` yaw rate rad/s (+ = left, ROS convention), `angular.y` pitch rate (+ = down), `linear.x` forward m/s |
+| `/facetrack/cmd` | `geometry_msgs/Twist` | `angular.z` yaw rate rad/s (+ = left, ROS convention), `linear.z` climb m/s (+ = up), `linear.x` forward m/s (follow mode only), `angular.y` gimbal pitch rate (only with `vertical:=gimbal`) |
 | `/facetrack/debug_image` | `sensor_msgs/Image` | annotated frame (image input only) |
 | `/camera/image_raw`, `/camera/camera_info` | | from the webcam node; `camera_info` holds the intrinsics built from your specs |
 
-| `/facetrack/pointed` | `geometry_msgs/Vector3Stamped` | where you're pointing: x yaw deg, y pitch deg (gestures on) |
+| `/facetrack/finger` | `geometry_msgs/Vector3Stamped` | your fingertip (tripod + gestures): x yaw deg, y pitch deg |
 | `/facetrack/photo` | `std_msgs/String` | path of each photo taken with an open palm |
 
 Record a test run with `ros2 bag record /facetrack/result /facetrack/distance /facetrack/aim`.
 
-## Hand gestures (point = mark a spot, open palm = photo)
+## Hand gestures (tripod: finger + photo, group: photo)
 
 Install once (the `--no-deps` matters: mediapipe would otherwise pull in a second OpenCV that breaks the apt one):
 
@@ -117,16 +120,23 @@ ros2 run facetrack_ros download_models      # also fetches the 8 MB gesture mode
 ```
 
 Gestures are on by default when mediapipe is installed (the node logs `hand gestures on`, or why they are off).
+Which ones work depends on the mode:
 
-* **Point** with your index finger: a yellow line runs from your finger, and a crosshair marks the spot it points at.
-  If the line crosses a face or person, the spot snaps to them. The direction is in the JSON (`"pointed"`) and on
-  `/facetrack/pointed`.
-* `target_mode:=pointed` makes the aim (and `/facetrack/cmd`) follow the pointed spot instead of a face. When no one
-  is pointing, the target is "none" and the command is zero.
-* **Open palm** held still for about 0.6 s (a bar fills up) takes a photo: the screen flashes and the plain camera
-  frame (no boxes) is saved to `~/facetrack_photos/photo_<date>_<time>.jpg` and published on `/facetrack/photo`.
-  Lower your hand before the next photo; there's a 3 s gap between photos.
+* **tripod, point** with your index finger: a yellow dot sits on your fingertip, and the fingertip counts like a
+  second person. The camera centres the yellow box around you **and** your finger (`"target": "face:1+finger"`).
+  A finger with nobody in view does nothing. The fingertip direction is on `/facetrack/finger`.
+* **tripod and group, open palm** held still for about 0.6 s (a bar fills up) takes a photo: the screen flashes and
+  the plain camera frame (no boxes) is saved to `~/facetrack_photos/photo_<date>_<time>.jpg` and published on
+  `/facetrack/photo`. Lower your hand before the next photo; there's a 3 s gap between photos.
+* **follow**: no gestures (the hand model isn't even run, which saves CPU on a Pi).
 * Turn off with `gestures:=false`; change the folder with `photo_dir:=/some/dir`. Gestures cost about 20–25 ms a frame.
+
+## Changing mode while it runs
+
+```bash
+ros2 topic pub --once /facetrack/set_mode std_msgs/msg/String "{data: follow}"
+ros2 topic pub --once /facetrack/reset_lock std_msgs/msg/Empty "{}"     # follow: pick a new person
+```
 
 ## 5. Method 2 from a real drone (MAVROS)
 

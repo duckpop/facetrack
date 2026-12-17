@@ -32,8 +32,14 @@ ARGS = {
     "sensor_w_mm": ("0.0", "sensor width mm"),
     "detector": ("auto", "auto | yunet | haar"),
     "persons": ("false", "also detect bodies (body-height cue, feet for method 2)"),
-    "target_mode": ("sticky", "sticky | group | largest | closest | pointed"),
-    "gestures": ("true", "hand gestures: point = mark a spot, hold open palm = photo (needs mediapipe)"),
+    "mode": ("tripod", "follow (lock on one person, move to follow, search when lost) | "
+                       "tripod (turn + up/down, hand gestures) | group (fit everyone, turn + up/down, palm photo)"),
+    "target_mode": ("", "old name for mode"),
+    "follow_distance_m": ("4.0", "follow mode: distance to keep from the person"),
+    "follow_speed_mps": ("0.5", "follow mode: top speed (slow)"),
+    "search_yaw_dps": ("20.0", "follow mode: turn rate while searching for a lost person (0 = off)"),
+    "vertical": ("climb", "climb | gimbal | off: what up/down error drives"),
+    "gestures": ("true", "hand gestures (needs mediapipe): tripod = fingertip target + palm photo, group = palm photo"),
     "photo_dir": ("~/facetrack_photos", "where open-palm photos are saved"),
     "cam_height_m": ("0.0", "camera height above ground for method 2 (0 = off unless vehicle_pose)"),
     "cam_tilt_deg": ("0.0", "camera tilt below horizontal"),
@@ -42,7 +48,6 @@ ARGS = {
     "grove_port": ("/dev/ttyACM0", "Grove Vision AI V2 serial port"),
     "grove_model": ("face", "face | person | pose | coco"),
     "grove_size": ("240x240", "model input size"),
-    "hold_distance_m": ("0.0", "controller distance hold (0 = off)"),
 }
 
 
@@ -57,10 +62,11 @@ def _nodes(context):
                   show_window=a["show_window"].lower() == "true",
                   gestures=a["gestures"].lower() == "true", photo_dir=a["photo_dir"], detect_width=int(a["detect_width"]),
                   detector=a["detector"], persons=a["persons"].lower() == "true",
-                  target_mode=a["target_mode"], cam_height_m=float(a["cam_height_m"]),
+                  mode=a["mode"], target_mode=a["target_mode"], follow_distance_m=float(a["follow_distance_m"]),
+                  follow_speed_mps=float(a["follow_speed_mps"]), search_yaw_dps=float(a["search_yaw_dps"]),
+                  vertical=a["vertical"], cam_height_m=float(a["cam_height_m"]),
                   cam_tilt_deg=float(a["cam_tilt_deg"]), mount_tilt_deg=float(a["mount_tilt_deg"]),
-                  grove_port=a["grove_port"], grove_model=a["grove_model"], grove_size=a["grove_size"],
-                  hold_distance_m=float(a["hold_distance_m"]))
+                  grove_port=a["grove_port"], grove_model=a["grove_model"], grove_size=a["grove_size"])
     image, info = a["image"], a["camera_info"]
     nodes = []
     if mode == "camera_node":

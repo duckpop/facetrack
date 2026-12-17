@@ -267,8 +267,14 @@ inline Box faceFromPerson(const Box &p) {
 }
 
 // -------------------------------------------------------- target tracking
-// Tiny sticky single-target tracker: follow the target closest to where the
-// last one was; pick the largest when nothing is locked.
+// Flight modes (same as pipeline.MODES in Python):
+//   FOLLOW  lock onto the first person; never switch to someone else.  After losing them,
+//           re-lock only when exactly one person is in view (no clothes colours on the ESP32).
+//   TRIPOD  one person, whoever is there: turn + up/down only.
+//   GROUP   centre the box around everyone: turn + up/down only.
+enum Mode { FOLLOW = 0, TRIPOD = 1, GROUP = 2 };
+static const char *MODE_NAMES[] = {"follow", "tripod", "group"};
+
 struct Target {
   bool valid = false;
   Box face{};
@@ -279,11 +285,13 @@ struct Target {
   float score = 0;
 };
 
+// Tiny single-target tracker: follow the target closest to where the last one was.
 class StickyTracker {
  public:
   float max_jump = 1.5f;   // in face widths
   int max_missed = 8;
   float smooth = 0.5f;     // EMA on box + distance
+  bool follow = false;     // FOLLOW mode: never hand the lock to another person
 
   // candidates: n targets this frame. Returns index chosen or -1.
   int update(const Target *cands, int n) {
@@ -296,28 +304,36 @@ class StickyTracker {
       }
     }
     if (best < 0) {
-      // Locked target not seen: if nobody else is visible, coast (keep the lock and
-      // the last box) for a few frames; otherwise re-lock on the largest face,
-      // same as the Python "sticky" mode.
-      if (n == 0) {
-        if (locked_ && ++missed_ > max_missed) { locked_ = false; dist_ = NAN; }
-        return -1;
+      if (follow && locked_) {
+        // our person is gone: only take someone back when they are the only one in view
+        lost_ = true;
+        if (n != 1) return -1;
+        best = 0;
+        box_ = cands[0].face;
+        dist_ = NAN;
+      } else {
+        // not locked (or tripod): coast a few frames with nobody visible, else take the largest
+        if (n == 0) {
+          if (locked_ && ++missed_ > max_missed) { locked_ = false; dist_ = NAN; }
+          return -1;
+        }
+        float ba = 0;
+        for (int i = 0; i < n; i++) {
+          float a = cands[i].face.w * cands[i].face.h;
+          if (a > ba) { ba = a; best = i; }
+        }
+        box_ = cands[best].face;
+        dist_ = NAN;
       }
-      float ba = 0;
-      for (int i = 0; i < n; i++) {
-        float a = cands[i].face.w * cands[i].face.h;
-        if (a > ba) { ba = a; best = i; }
-      }
-      box_ = cands[best].face;
-      dist_ = NAN;
     } else {
       const Box &b = cands[best].face;
       box_.x += smooth * (b.x - box_.x); box_.y += smooth * (b.y - box_.y);
       box_.w += smooth * (b.w - box_.w); box_.h += smooth * (b.h - box_.h);
     }
-    locked_ = true; missed_ = 0;
+    locked_ = true; missed_ = 0; lost_ = false;
     return best;
   }
+  void reset() { locked_ = false; lost_ = false; missed_ = 0; dist_ = NAN; }
   float smoothDistance(float d) {
     if (isnan(d)) return dist_;
     dist_ = isnan(dist_) ? d : dist_ + smooth * (d - dist_);
@@ -325,41 +341,73 @@ class StickyTracker {
   }
   const Box &box() const { return box_; }
   bool locked() const { return locked_; }
+  bool lost() const { return lost_; }   // FOLLOW: locked person not in view
 
  private:
   static float cx(const Box &b) { return b.x + b.w / 2; }
   static float cy(const Box &b) { return b.y + b.h / 2; }
-  bool locked_ = false;
+  bool locked_ = false, lost_ = false;
   int missed_ = 0;
   Box box_{};
   float dist_ = NAN;
 };
 
 // ------------------------------------------------------------- controller
+// Port of facetrack/control.py (kept in parity by tests/test_firmware_parity.py).
+enum Vertical { V_CLIMB = 0, V_GIMBAL = 1, V_OFF = 2 };
+
 struct ControlConfig {
   float kp_yaw = 1.5f, kd_yaw = 0.1f, kp_pitch = 1.5f, kd_pitch = 0.1f;
   float deadband_deg = 2.0f;
   float max_yaw_rate_dps = 45.0f, max_pitch_rate_dps = 30.0f;
-  float hold_distance_m = NAN;       // NAN = don't move forward/back
-  float kp_distance = 0.4f, max_speed_mps = 1.0f;
+  int vertical = V_CLIMB;            // what up/down error drives
+  float kp_climb = 0.03f, max_climb_mps = 0.5f;
+  float follow_distance_m = 4.0f;    // FOLLOW mode keeps this distance
+  float kp_distance = 0.4f, max_speed_mps = 0.5f;
+  float max_accel_mps2 = 0.5f;       // smooth speed changes (0 = off)
+  float search_yaw_dps = 20.0f;      // FOLLOW mode, person lost: turn on the spot (0 = off)
+  float lost_timeout_s = 0.5f;
 };
 
-struct Command { bool valid; float yaw_rate_dps, pitch_rate_dps, forward_mps; };
+struct Command {
+  bool valid;
+  float yaw_rate_dps, pitch_rate_dps, forward_mps, climb_mps;
+  bool searching;
+};
 
 class AimController {
  public:
   ControlConfig cfg;
-  Command update(const Aim *aim, float distance_m, float t_s) {
-    Command c{false, 0, 0, 0};
-    if (!aim) { have_prev_ = false; return c; }
+  Command update(const Aim *aim, float distance_m, float t_s, int mode = TRIPOD, int search_dir = 0) {
+    Command c{false, 0, 0, 0, 0, false};
+    if (!aim) {
+      bool lost_long = !have_seen_ || t_s - last_seen_ > cfg.lost_timeout_s;
+      if (lost_long) have_prev_ = false;
+      if (mode == FOLLOW && search_dir != 0 && cfg.search_yaw_dps > 0 && lost_long) {
+        float f = slew(fwd_, 0, t_s), cl = slew(climb_, 0, t_s);
+        fwd_ = f; climb_ = cl; t_ = t_s; have_t_ = true;
+        c.valid = true; c.searching = true;
+        c.yaw_rate_dps = search_dir * fminf(cfg.search_yaw_dps, cfg.max_yaw_rate_dps);
+        c.forward_mps = f; c.climb_mps = cl;
+        return c;
+      }
+      fwd_ = climb_ = 0; t_ = t_s; have_t_ = true;
+      return c;
+    }
     float ey = dead(aim->yaw_deg), ep = dead(aim->pitch_deg), dy = 0, dp = 0;
     if (have_prev_ && t_s - pt_ > 1e-3f) { dy = (ey - pey_) / (t_s - pt_); dp = (ep - pep_) / (t_s - pt_); }
     have_prev_ = true; pt_ = t_s; pey_ = ey; pep_ = ep;
+    have_seen_ = true; last_seen_ = t_s;
+    float want_fwd = 0;
+    if (mode == FOLLOW && !isnan(distance_m))
+      want_fwd = clamp(cfg.kp_distance * (distance_m - cfg.follow_distance_m), cfg.max_speed_mps);
+    float want_climb = cfg.vertical == V_CLIMB ? clamp(cfg.kp_climb * ep, cfg.max_climb_mps) : 0;
+    c.pitch_rate_dps = cfg.vertical == V_GIMBAL ? clamp(cfg.kp_pitch * ep + cfg.kd_pitch * dp, cfg.max_pitch_rate_dps) : 0;
+    fwd_ = slew(fwd_, want_fwd, t_s); climb_ = slew(climb_, want_climb, t_s);
+    t_ = t_s; have_t_ = true;
     c.valid = true;
     c.yaw_rate_dps = clamp(cfg.kp_yaw * ey + cfg.kd_yaw * dy, cfg.max_yaw_rate_dps);
-    c.pitch_rate_dps = clamp(cfg.kp_pitch * ep + cfg.kd_pitch * dp, cfg.max_pitch_rate_dps);
-    if (!isnan(cfg.hold_distance_m) && !isnan(distance_m))
-      c.forward_mps = clamp(cfg.kp_distance * (distance_m - cfg.hold_distance_m), cfg.max_speed_mps);
+    c.forward_mps = fwd_; c.climb_mps = climb_;
     return c;
   }
 
@@ -368,9 +416,14 @@ class AimController {
     if (fabsf(v) <= cfg.deadband_deg) return 0;
     return v > 0 ? v - cfg.deadband_deg : v + cfg.deadband_deg;
   }
+  float slew(float cur, float want, float t_s) const {
+    if (cfg.max_accel_mps2 <= 0) return want;
+    float step = have_t_ ? cfg.max_accel_mps2 * fmaxf(0, t_s - t_) : 0;
+    return cur + clamp(want - cur, step);
+  }
   static float clamp(float v, float l) { return v > l ? l : (v < -l ? -l : v); }
-  bool have_prev_ = false;
-  float pt_ = 0, pey_ = 0, pep_ = 0;
+  bool have_prev_ = false, have_seen_ = false, have_t_ = false;
+  float pt_ = 0, pey_ = 0, pep_ = 0, last_seen_ = 0, t_ = 0, fwd_ = 0, climb_ = 0;
 };
 
 }  // namespace aimcore

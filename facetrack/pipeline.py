@@ -21,20 +21,61 @@ from .geometry import (CameraPose, DistanceConfig, aim_at, combine, estimate_dis
 from .tracker import Tracker, TrackerConfig
 from .types import BBox, Detection, FaceResult, FrameResult, GroupResult, Point
 
-TARGET_MODES = ("sticky", "group", "largest", "closest", "pointed")
+# The three flight modes:
+#   follow  lock onto the first person seen and only ever follow them (recognised again by
+#           their clothes after being lost); the drone moves to keep its distance and turns
+#           to search when they are gone.  No hand gestures.
+#   tripod  one person, whoever is there; the drone only turns and goes up/down.  Hand
+#           gestures: pointing adds the fingertip as a target point, open palm takes a photo.
+#   group   centre the box around everyone; turn and up/down only.  Open-palm photo only.
+MODES = ("follow", "tripod", "group")
+TARGET_MODES = MODES   # old name
+_OLD_MODES = {"sticky": "follow", "largest": "tripod", "closest": "tripod", "pointed": "tripod"}
+MODE_GESTURES = {"follow": (), "tripod": ("point", "photo"), "group": ("photo",)}
+
+
+def normalize_mode(mode: str) -> str:
+    m = _OLD_MODES.get(mode, mode)
+    if m not in MODES:
+        raise ValueError(f"mode must be one of {MODES}, got {mode!r}")
+    return m
+
+
+def mode_gestures(mode: str):
+    """Hand gestures active in a mode: subset of ("point", "photo")."""
+    return MODE_GESTURES[normalize_mode(mode)]
+
+
+def appearance_similarity(a, b) -> float:
+    """Histogram intersection of two normalised signatures: 1 = same colours, 0 = nothing alike."""
+    if not a or not b or len(a) != len(b):
+        return 0.0
+    return sum(min(x, y) for x, y in zip(a, b))
 
 
 @dataclass
 class PipelineConfig:
     distance: DistanceConfig = field(default_factory=DistanceConfig)
     tracker: TrackerConfig = field(default_factory=TrackerConfig)
-    target_mode: str = "sticky"   # sticky: keep following the same person; group: centroid of everyone
+    mode: str = "tripod"          # follow | tripod | group (see MODES)
+    reacquire_similarity: float = 0.55   # follow: how alike (0..1) clothes must be to re-lock after a loss
     min_face_score: float = 0.5
     min_person_score: float = 0.4
     guess_face_from_person: bool = True   # with a body-only detector, guess where the head is
     # Default camera pose for method 2 (ground plane).  Overridden per frame by
     # process(..., pose=...) when the flight controller supplies height/tilt.
     default_pose: Optional[CameraPose] = None
+
+    def __post_init__(self):
+        self.mode = normalize_mode(self.mode)
+
+    @property
+    def target_mode(self) -> str:   # old name
+        return self.mode
+
+    @target_mode.setter
+    def target_mode(self, v: str) -> None:
+        self.mode = normalize_mode(v)
 
 
 @dataclass
@@ -45,6 +86,7 @@ class _Candidate:
     person: Optional[BBox]
     derived: bool          # face box guessed from a body box (no face measurement)
     from_landmarks: bool   # face box built from pose keypoints
+    appearance: Optional[tuple] = None
 
 
 def _face_from_landmarks(lm: Dict[str, Point]) -> Optional[BBox]:
@@ -76,10 +118,11 @@ class FaceTrackPipeline:
     def __init__(self, camera: CameraModel, cfg: Optional[PipelineConfig] = None):
         self.camera = camera
         self.cfg = cfg or PipelineConfig()
-        if self.cfg.target_mode not in TARGET_MODES:
-            raise ValueError(f"target_mode must be one of {TARGET_MODES}")
         self.tracker = Tracker(self.cfg.tracker)
         self.locked_id: Optional[int] = None
+        self.lock_sig: Optional[tuple] = None
+        self.follow_lost = False
+        self._last_yaw = 0.0
 
     def set_camera(self, camera: CameraModel) -> None:
         self.camera = camera
@@ -102,38 +145,85 @@ class FaceTrackPipeline:
             if owner is not None:
                 for k, v in persons[owner].landmarks.items():
                     lm.setdefault(k, v)
+            app = f.appearance or (persons[owner].appearance if owner is not None else None)
             out.append(_Candidate(f.bbox, f.score, lm,
-                                  persons[owner].bbox if owner is not None else None, False, False))
+                                  persons[owner].bbox if owner is not None else None, False, False, app))
         for i, p in enumerate(persons):
             if i in used:
                 continue
             fb = _face_from_landmarks(p.landmarks)
             if fb is not None:
-                out.append(_Candidate(fb, p.score, dict(p.landmarks), p.bbox, False, True))
+                out.append(_Candidate(fb, p.score, dict(p.landmarks), p.bbox, False, True, p.appearance))
             elif self.cfg.guess_face_from_person:
-                out.append(_Candidate(_face_from_person(p.bbox), p.score, {}, p.bbox, True, False))
+                out.append(_Candidate(_face_from_person(p.bbox), p.score, {}, p.bbox, True, False, p.appearance))
         return out
 
-    def _select(self, faces: List[FaceResult]) -> Optional[FaceResult]:
+    def _select_any(self, faces: List[FaceResult]) -> Optional[FaceResult]:
+        """tripod: keep the current person while visible, else take the biggest (nearest) face."""
         if not faces:
             self.locked_id = None
             return None
-        mode = self.cfg.target_mode
-        if mode == "closest":
-            known = [f for f in faces if f.distance_m is not None]
-            if known:
-                return min(known, key=lambda f: f.distance_m)
-        if mode == "sticky":
-            for f in faces:
-                if f.track_id == self.locked_id:
-                    return f
+        for f in faces:
+            if f.track_id == self.locked_id:
+                return f
         best = max(faces, key=lambda f: f.bbox.area)
         self.locked_id = best.track_id
         return best
 
+    def _select_follow(self, faces: List[FaceResult], apps: Dict[int, Optional[tuple]]) -> Optional[FaceResult]:
+        """follow: the first person seen, and nobody else.  After losing them, re-lock only on a
+        face whose clothes match (appearance signature), or, with no signatures at all (e.g. the
+        Grove), only when exactly one person is in view."""
+        if self.locked_id is None and not self.follow_lost:
+            if not faces:
+                return None
+            best = max(faces, key=lambda f: f.bbox.area)
+            self.locked_id = best.track_id
+            self.lock_sig = apps.get(best.track_id)
+            return best
+        for f in faces:
+            if f.track_id == self.locked_id:
+                self._learn(apps.get(f.track_id))
+                self.follow_lost = False
+                return f
+        # lost
+        self.follow_lost = True
+        if not faces:
+            return None
+        if self.lock_sig is not None:
+            scored = [(appearance_similarity(self.lock_sig, apps.get(f.track_id)), f) for f in faces]
+            sim, f = max(scored, key=lambda x: x[0])
+            if sim < self.cfg.reacquire_similarity:
+                return None
+        elif len(faces) != 1:
+            return None
+        else:
+            f = faces[0]
+        self.locked_id, self.follow_lost = f.track_id, False
+        self._learn(apps.get(f.track_id))
+        return f
+
+    def _learn(self, sig) -> None:
+        if sig is None:
+            return
+        if self.lock_sig is None:
+            self.lock_sig = sig
+        else:   # adapt slowly to lighting changes
+            self.lock_sig = tuple(0.9 * a + 0.1 * b for a, b in zip(self.lock_sig, sig))
+
     def lock(self, track_id: Optional[int]) -> None:
-        """Force the sticky target to a specific person (e.g. from a UI click)."""
+        """Force the target to a specific person (e.g. from a UI click)."""
         self.locked_id = track_id
+        self.lock_sig = None
+        self.follow_lost = False
+
+    def reset_lock(self) -> None:
+        """follow mode: forget the person; the next person seen becomes the new one."""
+        self.lock(None)
+
+    def set_mode(self, mode: str) -> None:
+        self.cfg.mode = normalize_mode(mode)
+        self.reset_lock()
 
     # ------------------------------------------------------------------ main
     def process(
@@ -142,15 +232,19 @@ class FaceTrackPipeline:
         timestamp: float = 0.0,
         pose: Optional[CameraPose] = None,
         rangefinder_m: Optional[float] = None,
-        pointed_px: Optional[Point] = None,
+        finger_px: Optional[Point] = None,
     ) -> FrameResult:
         """pose: camera height/tilt for method 2 (else cfg.default_pose; None disables it).
-        rangefinder_m: forward rangefinder reading, used when the target is inside its beam."""
+        rangefinder_m: forward rangefinder reading, used when the target is inside its beam.
+        finger_px: tip of a pointing finger (tripod mode only): treated like a second target
+        point, so the camera centres the box around the person and the fingertip."""
         cam, cfg = self.camera, self.cfg
         pose = pose if pose is not None else cfg.default_pose
         matched = self.tracker.update(self._candidates(detections))
         faces: List[FaceResult] = []
+        apps: Dict[int, Optional[tuple]] = {}
         for track, cand in matched:
+            apps[track.id] = cand.appearance
             box = track.bbox  # smoothed
             aim = aim_at(cam, box.center)
             size_ests = estimate_distances(
@@ -185,19 +279,27 @@ class FaceTrackPipeline:
             xs = [x for x in xs if x is not None]
             return sum(xs) / len(xs) if xs else None
 
-        pointed = aim_at(cam, pointed_px) if pointed_px is not None else None
-        if cfg.target_mode == "pointed":
-            # follow the spot you point at (hand gesture); nothing to follow when not pointing
-            target, kind, tdist, tsize, tground = pointed, ("pointed" if pointed else "none"), None, None, None
-        elif cfg.target_mode == "group" and group is not None:
-            target, kind, tdist = group.aim, "group", group.distance_m
-            tsize, tground = mean(f.distance_size_m for f in faces), mean(f.distance_ground_m for f in faces)
+        mode = cfg.mode
+        finger = aim_at(cam, finger_px) if (finger_px is not None and mode == "tripod") else None
+        target = tbox = None
+        kind, tdist, tsize, tground, search = "none", None, None, None, 0
+        if mode == "group":
+            if group is not None:
+                target, kind, tdist, tbox = group.aim, "group", group.distance_m, group.bbox
+                tsize, tground = mean(f.distance_size_m for f in faces), mean(f.distance_ground_m for f in faces)
         else:
-            sel = self._select(faces)
-            target = sel.aim if sel else None
-            kind = f"face:{sel.track_id}" if sel else "none"
-            tdist = sel.distance_m if sel else None
-            tsize = sel.distance_size_m if sel else None
-            tground = sel.distance_ground_m if sel else None
+            sel = self._select_follow(faces, apps) if mode == "follow" else self._select_any(faces)
+            if sel is not None:
+                target, kind, tbox = sel.aim, f"face:{sel.track_id}", sel.bbox
+                tdist, tsize, tground = sel.distance_m, sel.distance_size_m, sel.distance_ground_m
+                if finger is not None:
+                    # the fingertip counts as a second "person": centre the box around both
+                    fx, fy = finger_px
+                    tbox = sel.bbox.union(BBox(fx, fy, 0.0, 0.0))
+                    target, kind = aim_at(cam, tbox.center), kind + "+finger"
+                self._last_yaw = target.yaw_deg
+            elif mode == "follow" and self.follow_lost:
+                kind = "lost"
+                search = 1 if self._last_yaw >= 0 else -1   # turn the way they were last seen
         return FrameResult(timestamp, (cam.width, cam.height), faces, group, target, kind, tdist, tsize, tground,
-                           pointed)
+                           finger, mode, tbox, search)

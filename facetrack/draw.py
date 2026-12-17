@@ -24,7 +24,7 @@ def draw(img, res: FrameResult, cam=None, command=None):
     for f in res.faces:
         b = f.bbox
         color = (0, 200, 255) if f.derived_from_person else (0, 255, 0)
-        if res.target_kind == f"face:{f.track_id}":
+        if res.target_kind.split("+")[0] == f"face:{f.track_id}":
             color = (0, 0, 255)
         cv2.rectangle(img, _i((b.x, b.y)), _i((b.x2, b.y2)), color, 2)
         if f.person_bbox is not None:
@@ -54,6 +54,19 @@ def draw(img, res: FrameResult, cam=None, command=None):
         if is_target:
             cv2.putText(img, f"group of {g.count}", (int(g.bbox.x), int(g.bbox.y2) + 18),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 0, 255), 2, cv2.LINE_AA)
+    if res.finger is not None:
+        p = _i(res.finger.center_px)
+        cv2.circle(img, p, 10, (0, 255, 255), -1, cv2.LINE_AA)
+        cv2.circle(img, p, 16, (0, 0, 0), 2, cv2.LINE_AA)
+    if res.target_bbox is not None and res.target_kind.endswith("+finger"):
+        tb = res.target_bbox
+        cv2.rectangle(img, _i((tb.x, tb.y)), _i((tb.x2, tb.y2)), (0, 255, 255), 2)
+        cv2.putText(img, "person + finger", (int(tb.x), int(tb.y2) + 18), cv2.FONT_HERSHEY_SIMPLEX, 0.55,
+                    (0, 255, 255), 2, cv2.LINE_AA)
+    if res.target_kind == "lost":
+        side = "right" if res.search_dir > 0 else "left"
+        cv2.putText(img, f"LOST - searching {side}", (w // 2 - 120, 60), cv2.FONT_HERSHEY_SIMPLEX, 0.9,
+                    (0, 0, 255), 2, cv2.LINE_AA)
     if res.target is not None:
         cv2.arrowedLine(img, c, _i(res.target.center_px), (0, 0, 255), 2, tipLength=0.08)
         t = res.target
@@ -62,8 +75,10 @@ def draw(img, res: FrameResult, cam=None, command=None):
             txt += f"  dist {res.target_distance_m:.2f} m"
         cv2.putText(img, txt, (8, h - 30), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 0, 255), 2, cv2.LINE_AA)
     if command is not None and command.valid:
-        cv2.putText(img, f"cmd yaw_rate {command.yaw_rate_dps:+.1f} dps  pitch_rate {command.pitch_rate_dps:+.1f} dps"
-                    f"  fwd {command.forward_mps:+.2f} m/s", (8, h - 10),
+        txt = f"cmd yaw {command.yaw_rate_dps:+.1f} dps  up {command.climb_mps:+.2f} m/s  fwd {command.forward_mps:+.2f} m/s"
+        if command.pitch_rate_dps:
+            txt += f"  gimbal {command.pitch_rate_dps:+.1f} dps"
+        cv2.putText(img, txt, (8, h - 10),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1, cv2.LINE_AA)
     return img
 
@@ -73,7 +88,7 @@ HAND_EDGES = [(0, 1), (1, 2), (2, 3), (3, 4), (0, 5), (5, 6), (6, 7), (7, 8), (5
 
 
 def draw_gestures(img, g, flash: float = 0.0, photo_text: str = ""):
-    """Hands, pointing ray + marked spot, open-palm progress and a photo flash."""
+    """Hands, open-palm progress and a photo flash (the fingertip target is drawn by draw())."""
     if g is None:
         return img
     for hand, kind in zip(g.hands, g.gestures):
@@ -84,14 +99,6 @@ def draw_gestures(img, g, flash: float = 0.0, photo_text: str = ""):
         if kind:
             cv2.putText(img, kind.replace("_", " "), _i((lm[0][0], lm[0][1] + 20)), cv2.FONT_HERSHEY_SIMPLEX,
                         0.6, col, 2, cv2.LINE_AA)
-    if g.ray is not None:
-        cv2.line(img, _i(g.ray[0]), _i(g.ray[1]), (0, 255, 255), 1, cv2.LINE_AA)
-    if g.pointed_px is not None:
-        p = _i(g.pointed_px)
-        cv2.circle(img, p, 18, (0, 255, 255), 2, cv2.LINE_AA)
-        cv2.drawMarker(img, p, (0, 255, 255), cv2.MARKER_CROSS, 36, 2)
-        cv2.putText(img, "pointed", (p[0] + 22, p[1] - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2,
-                    cv2.LINE_AA)
     if 0 < g.palm_progress < 1:
         h, w = img.shape[:2]
         cv2.rectangle(img, (w // 2 - 100, 40), (w // 2 - 100 + int(200 * g.palm_progress), 52), (255, 200, 0), -1)

@@ -6,8 +6,11 @@
     python -m facetrack.cli.webcam --csv run1.csv --udp 127.0.0.1:5005   # log + stream to another program
     python -m facetrack.cli.webcam --known-distance 1.0 # stand 1 m away, press K to self-calibrate
 
-Keys:  q quit | g cycle target mode | k calibrate focal length from your face at
---known-distance | s save the current camera model to camera.json | 1-9 lock a track id
+Modes (--mode, or press G):  follow | tripod | group   (see README "Flight modes")
+
+Keys:  q quit | g next mode | r follow: forget the person, lock onto the next one |
+k calibrate focal length from your face at --known-distance |
+s save the current camera model to camera.json | 1-9 lock a track id
 """
 
 from __future__ import annotations
@@ -22,14 +25,40 @@ from ..camera import CameraModel
 from ..control import AimController
 from ..detectors import make_detector
 from ..draw import draw
-from ..pipeline import TARGET_MODES, FaceTrackPipeline
+from ..appearance import add_signatures
+from ..pipeline import MODES, FaceTrackPipeline, mode_gestures
 from .common import (Outputs, add_camera_args, add_output_args, current_pose, make_flight_link, add_pipeline_args, camera_from_args,
-                     control_config_from_args, pipeline_config_from_args, result_json)
+                     control_config_from_args, pipeline_config_from_args, result_json, run_controller)
+
+
+class PiCamera:
+    """Raspberry Pi camera module via picamera2 (apt install python3-picamera2), with the
+    two VideoCapture methods this app uses."""
+
+    def __init__(self, width: int, height: int):
+        from picamera2 import Picamera2
+        self.cam = Picamera2()
+        # "RGB888" in picamera2 is stored B, G, R: exactly what OpenCV expects
+        self.cam.configure(self.cam.create_video_configuration(main={"size": (width, height), "format": "RGB888"}))
+        self.cam.start()
+
+    def isOpened(self) -> bool:
+        return True
+
+    def set(self, *args) -> bool:
+        return False
+
+    def read(self):
+        return True, self.cam.capture_array()
+
+    def release(self) -> None:
+        self.cam.stop()
 
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--source", default="0", help="camera index, video file, stream URL, or image file")
+    ap.add_argument("--source", default="0",
+                    help="camera index, video file, stream URL, image file, or 'picam' (Raspberry Pi camera module)")
     ap.add_argument("--width", type=int, default=1280, help="requested capture width")
     ap.add_argument("--height", type=int, default=720, help="requested capture height")
     ap.add_argument("--detector", default="auto", choices=["auto", "yunet", "haar"])
@@ -39,7 +68,8 @@ def main(argv=None) -> int:
     ap.add_argument("--known-distance", type=float, help="metres, for the K self-calibration key")
     ap.add_argument("--max-frames", type=int, default=0)
     ap.add_argument("--gestures", action="store_true",
-                    help="hand gestures (needs mediapipe): point = mark a spot, hold an open palm = take a photo")
+                    help="hand gestures (needs mediapipe). tripod mode: point = the fingertip joins the person "
+                         "in the shot, hold an open palm = photo. group mode: photo only. follow: none")
     ap.add_argument("--photo-dir", default="~/facetrack_photos")
     ap.add_argument("--save", help="write the annotated frame(s) here (image path, or video .mp4/.avi)")
     add_camera_args(ap)
@@ -57,7 +87,7 @@ def main(argv=None) -> int:
         h, w = frame0.shape[:2]
     else:
         src = int(a.source) if a.source.isdigit() else a.source
-        cap = cv2.VideoCapture(src)
+        cap = PiCamera(a.width, a.height) if a.source == "picam" else cv2.VideoCapture(src)
         if not cap.isOpened():
             print(f"cannot open {a.source}", file=sys.stderr)
             return 1
@@ -94,19 +124,21 @@ def main(argv=None) -> int:
         now = time.time() - t0
         pose, rng = current_pose(a, pipe.cfg, link)
         dets = detect(frame)
+        if pipe.cfg.mode == "follow":
+            add_signatures(frame, dets)   # clothes colours: recognise the person again after a loss
         gres = photo = None
         if gest is not None:
-            gres, photo = gest.step(frame, now, [d.bbox for d in dets])
+            gres, photo = gest.step(frame, now, mode_gestures(pipe.cfg.mode))
             if photo:
                 print(f"[facetrack] photo saved: {photo}", file=sys.stderr)
-        res = pipe.process(dets, now, pose, rng, gres.pointed_px if gres else None)
-        cmd = ctl.update(res.target, res.target_distance_m, now)
+        res = pipe.process(dets, now, pose, rng, gres.finger_px if gres else None)
+        cmd = run_controller(ctl, res, now, link)
         outs.emit(res, cmd, pose, gres, photo)
         if a.save or not a.headless:
             vis = draw(frame.copy(), res, pipe.camera, cmd)
             if gest is not None:
                 gest.overlay(vis, gres, now)
-            cv2.putText(vis, f"mode {pipe.cfg.target_mode} | HFOV {pipe.camera.hfov_deg:.0f}", (8, 18),
+            cv2.putText(vis, f"mode {pipe.cfg.mode} (G) | HFOV {pipe.camera.hfov_deg:.0f}", (8, 18),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1, cv2.LINE_AA)
             if a.save:
                 if a.save.lower().endswith((".mp4", ".avi")):
@@ -122,13 +154,15 @@ def main(argv=None) -> int:
             if key == ord("q") or key == 27:
                 break
             if key == ord("g"):
-                i = TARGET_MODES.index(pipe.cfg.target_mode)
-                pipe.cfg.target_mode = TARGET_MODES[(i + 1) % len(TARGET_MODES)]
+                pipe.set_mode(MODES[(MODES.index(pipe.cfg.mode) + 1) % len(MODES)])
+                print(f"[facetrack] mode: {pipe.cfg.mode}", file=sys.stderr)
+            if key == ord("r"):
+                pipe.reset_lock()
+                print("[facetrack] lock cleared: following the next person seen", file=sys.stderr)
             if key == ord("s"):
                 cam.save_json("camera.json")
                 print("[facetrack] saved camera.json", file=sys.stderr)
             if ord("1") <= key <= ord("9"):
-                pipe.cfg.target_mode = "sticky"
                 pipe.lock(key - ord("0"))
             if key == ord("k"):
                 faces = [f for f in res.faces if not f.derived_from_person]

@@ -4,6 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 mkdir -p build
 g++ -std=c++17 -O1 -Wall -Wno-unused-variable -Istubs -o build/parity parity.cpp
+g++ -std=c++17 -O1 -Wall -Wno-unused-variable -Istubs -o build/ctlparity ctlparity.cpp
 g++ -std=c++17 -O1 -Wall -Wno-unused-variable -Istubs -o build/sim_face sim_main.cpp
 if python3 -c "import pymavlink" 2>/dev/null; then
   D=$(python3 -c "import pymavlink,os;print(os.path.dirname(pymavlink.__file__))")/dialects/v20

@@ -27,7 +27,7 @@ from ..control import AimController
 from ..pipeline import FaceTrackPipeline
 from ..sscma import SSCMASerial, parse_invoke
 from .common import (Outputs, add_camera_args, add_output_args, current_pose, make_flight_link, add_pipeline_args, camera_from_args,
-                     control_config_from_args, pipeline_config_from_args, result_json)
+                     control_config_from_args, pipeline_config_from_args, result_json, run_controller)
 
 LABELS = {
     "face": ({}, "face"),
@@ -95,8 +95,11 @@ def main(argv=None) -> int:
                     pipe.set_camera(camera_from_args(a, *res_wh))
                 now = time.time() - t0
                 pose, rng = current_pose(a, pipe.cfg, link)
+                if frame is not None and pipe.cfg.mode == "follow":
+                    from ..appearance import add_signatures
+                    add_signatures(frame, dets)   # with --image: recognise the followed person by clothes
                 res = pipe.process(dets, now, pose, rng)
-                cmd = ctl.update(res.target, res.target_distance_m, now)
+                cmd = run_controller(ctl, res, now, link)
                 outs.emit(res, cmd, pose)
                 if frame is not None:
                     cv2.imshow("grove", cv2.resize(draw(frame, res, pipe.camera, cmd), None, fx=2, fy=2))

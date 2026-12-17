@@ -9,7 +9,7 @@ from typing import Optional
 from ..camera import PRESETS, CameraModel
 from ..control import ControlConfig
 from ..geometry import CameraPose, DistanceConfig
-from ..pipeline import TARGET_MODES, PipelineConfig
+from ..pipeline import MODES, PipelineConfig
 
 
 def add_camera_args(ap: argparse.ArgumentParser) -> None:
@@ -28,8 +28,11 @@ def add_camera_args(ap: argparse.ArgumentParser) -> None:
 
 def add_pipeline_args(ap: argparse.ArgumentParser) -> None:
     g = ap.add_argument_group("tracking / distance")
-    g.add_argument("--target", default="sticky", choices=TARGET_MODES,
-                   help="what to aim at: sticky (same person), group (centroid), largest, closest")
+    g.add_argument("--mode", default="tripod", choices=MODES + ("sticky", "largest", "closest", "pointed"),
+                   help="follow: lock on the first person and follow them (moves, searches when lost); "
+                        "tripod: one person, turn + up/down only, hand gestures on; "
+                        "group: fit everyone, turn + up/down only, open-palm photo on")
+    g.add_argument("--target", dest="mode", help=argparse.SUPPRESS)   # old name
     g.add_argument("--face-width-m", type=float, default=DistanceConfig.face_width_m)
     g.add_argument("--ipd-m", type=float, default=DistanceConfig.ipd_m)
     g.add_argument("--person-height-m", type=float, default=DistanceConfig.person_height_m)
@@ -40,9 +43,23 @@ def add_pipeline_args(ap: argparse.ArgumentParser) -> None:
     g.add_argument("--cam-roll", type=float, default=0.0, help="camera roll, degrees (+ = right side down)")
     g.add_argument("--mavlink", help="read height/attitude (and rangefinders) live from a flight controller or "
                                      "SITL, e.g. udp:127.0.0.1:14550 or /dev/ttyUSB0 (needs pymavlink)")
+    g.add_argument("--mavlink-baud", type=int, default=57600, help="serial baud rate for --mavlink (e.g. 921600)")
     g.add_argument("--mount-tilt", type=float, default=0.0,
                    help="with --mavlink: fixed camera angle below the drone's nose, degrees")
-    g.add_argument("--hold-distance", type=float, help="controller: try to stay this many metres away")
+    g = ap.add_argument_group("drone control")
+    g.add_argument("--follow-distance", "--hold-distance", type=float, default=ControlConfig.follow_distance_m,
+                   help="follow mode: stay this many metres from the person (default %(default)s)")
+    g.add_argument("--follow-speed", type=float, default=ControlConfig.max_speed_mps,
+                   help="follow mode: top speed, m/s (default %(default)s, slow)")
+    g.add_argument("--accel", type=float, default=ControlConfig.max_accel_mps2,
+                   help="how quickly speed may change, m/s^2 (smaller = smoother; default %(default)s)")
+    g.add_argument("--search-yaw", type=float, default=ControlConfig.search_yaw_dps,
+                   help="follow mode: turn at this many deg/s to look for a lost person (0 = don't)")
+    g.add_argument("--vertical", default="climb", choices=["climb", "gimbal", "off"],
+                   help="what up/down error does: climb/descend the drone (default), tilt a gimbal, or nothing")
+    g.add_argument("--fly", action="store_true",
+                   help="with --mavlink: SEND the commands to the flight controller (GUIDED mode). "
+                        "Off by default: test with props off and in SITL first")
 
 
 def camera_from_args(a, width: int, height: int) -> CameraModel:
@@ -68,7 +85,7 @@ def camera_from_args(a, width: int, height: int) -> CameraModel:
 
 
 def pipeline_config_from_args(a) -> PipelineConfig:
-    cfg = PipelineConfig(target_mode=a.target)
+    cfg = PipelineConfig(mode=a.mode)
     if a.cam_height:
         cfg.default_pose = CameraPose(a.cam_height, a.cam_tilt, a.cam_roll)
     cfg.distance.face_width_m = a.face_width_m
@@ -78,7 +95,8 @@ def pipeline_config_from_args(a) -> PipelineConfig:
 
 
 def control_config_from_args(a) -> ControlConfig:
-    return ControlConfig(hold_distance_m=a.hold_distance)
+    return ControlConfig(follow_distance_m=a.follow_distance, max_speed_mps=a.follow_speed,
+                         max_accel_mps2=a.accel, search_yaw_dps=a.search_yaw, vertical=a.vertical)
 
 
 def result_json(res, cmd=None, gest=None, photo_path=None) -> str:
@@ -87,6 +105,7 @@ def result_json(res, cmd=None, gest=None, photo_path=None) -> str:
     out = {
         "t": r(res.timestamp),
         "n": len(res.faces),
+        "mode": res.mode,
         "target": res.target_kind,
         "yaw_deg": r(res.target.yaw_deg) if res.target else None,
         "pitch_deg": r(res.target.pitch_deg) if res.target else None,
@@ -111,19 +130,20 @@ def result_json(res, cmd=None, gest=None, photo_path=None) -> str:
     if res.group and res.group.count > 1:
         out["group"] = {"count": res.group.count, "yaw_deg": r(res.group.aim.yaw_deg),
                         "pitch_deg": r(res.group.aim.pitch_deg), "distance_m": r(res.group.distance_m)}
-    if res.pointed is not None:
-        p = res.pointed
-        out["pointed"] = {"px": [r(p.center_px[0]), r(p.center_px[1])], "yaw_deg": r(p.yaw_deg),
-                          "pitch_deg": r(p.pitch_deg), "direction": p.direction}
+    if res.finger is not None:
+        p = res.finger
+        out["finger"] = {"px": [r(p.center_px[0]), r(p.center_px[1])], "yaw_deg": r(p.yaw_deg),
+                         "pitch_deg": r(p.pitch_deg), "direction": p.direction}
+    if res.search_dir:
+        out["search"] = "right" if res.search_dir > 0 else "left"
     if gest is not None:
         out["gestures"] = [g for g in gest.gestures if g]
-        if gest.pointed_hit is not None:
-            out["pointed"]["hit_face_index"] = gest.pointed_hit
     if photo_path:
         out["photo"] = photo_path
     if cmd is not None:
         out["cmd"] = {"valid": cmd.valid, "yaw_rate_dps": r(cmd.yaw_rate_dps),
-                      "pitch_rate_dps": r(cmd.pitch_rate_dps), "forward_mps": r(cmd.forward_mps)}
+                      "pitch_rate_dps": r(cmd.pitch_rate_dps), "forward_mps": r(cmd.forward_mps),
+                      "climb_mps": r(cmd.climb_mps), "searching": cmd.searching}
     return json.dumps(out, ensure_ascii=False)
 
 
@@ -132,7 +152,8 @@ CUE_FIELDS = ["face_width", "face_height", "ipd", "body_height", "ground_plane",
 CSV_FIELDS = (["t", "n_faces", "target", "distance_m", "method1_size_m", "method2_ground_m", "ground_distance_m",
                "yaw_deg", "pitch_deg", "offset_x_px", "offset_y_px"]
               + [f"cue_{c}_m" for c in CUE_FIELDS]
-              + ["cam_height_m", "cam_tilt_deg", "cmd_valid", "yaw_rate_dps", "pitch_rate_dps", "forward_mps"])
+              + ["cam_height_m", "cam_tilt_deg", "cmd_valid", "yaw_rate_dps", "pitch_rate_dps", "forward_mps",
+                 "climb_mps"])
 
 
 def add_output_args(ap: argparse.ArgumentParser) -> None:
@@ -160,7 +181,8 @@ def csv_row(res, cmd=None, pose=None) -> list:
             + [r(cues.get(c)) for c in CUE_FIELDS]
             + [r(pose.height_m if pose else None), r(pose.tilt_down_deg if pose else None),
                int(cmd.valid) if cmd else "", r(cmd.yaw_rate_dps if cmd else None),
-               r(cmd.pitch_rate_dps if cmd else None), r(cmd.forward_mps if cmd else None)])
+               r(cmd.pitch_rate_dps if cmd else None), r(cmd.forward_mps if cmd else None),
+               r(cmd.climb_mps if cmd else None)])
 
 
 class Outputs:
@@ -203,7 +225,20 @@ def make_flight_link(a):
     if not getattr(a, "mavlink", None):
         return None
     from ..flightlink import FlightLink
-    return FlightLink(a.mavlink, mount_tilt_down_deg=a.mount_tilt)
+    if getattr(a, "fly", False):
+        import sys
+        print("[facetrack] --fly: SENDING velocity/yaw commands to the flight controller (GUIDED mode only)",
+              file=sys.stderr)
+    return FlightLink(a.mavlink, mount_tilt_down_deg=a.mount_tilt, baud=getattr(a, "mavlink_baud", 57600),
+                      fly=getattr(a, "fly", False))
+
+
+def run_controller(ctl, res, now, link=None):
+    """Command for this frame (and send it to the drone when --fly is on)."""
+    cmd = ctl.update(res.target, res.target_distance_m, now, res.mode, res.search_dir)
+    if link is not None:
+        link.send_command(cmd)
+    return cmd
 
 
 def current_pose(a, cfg, link):

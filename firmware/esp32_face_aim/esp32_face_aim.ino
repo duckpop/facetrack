@@ -14,7 +14,8 @@
 //
 // Serial commands (USB, 115200, newline terminated):
 //   CAL <metres>   stand that far away facing the camera: sets focal length from your face width
-//   MODE STICKY | MODE GROUP
+//   MODE FOLLOW | MODE TRIPOD | MODE GROUP
+//   RESET          follow mode: forget the person, lock onto the next one seen
 //   INFO
 
 #include <Seeed_Arduino_SSCMA.h>
@@ -35,7 +36,7 @@ Camera cam;
 DistanceConfig dcfg;
 StickyTracker tracker;
 AimController ctl;
-bool group_mode = false;
+int mode = DEFAULT_MODE;
 static const int MAX_TARGETS = 10;
 Target cands[MAX_TARGETS];
 
@@ -185,14 +186,8 @@ static void mavHeartbeat() {
 // Body-frame velocity + yaw-rate command.  ArduPilot obeys it in GUIDED mode
 // only, and stops by itself if commands stop arriving for ~3 s.
 static void mavCommand(const Command &c) {
-  float vx = c.valid ? c.forward_mps : 0, vz = 0, yaw_rate = c.valid ? c.yaw_rate_dps * DEG2RAD : 0;
-#if PITCH_MODE == 1
-  if (c.valid) {
-    float climb = c.pitch_rate_dps / KP_PITCH * CLIMB_PER_DEG;  // back to degrees of error
-    climb = fmaxf(-MAX_CLIMB_MPS, fminf(MAX_CLIMB_MPS, climb));
-    vz = -climb;  // NED: +z is down
-  }
-#endif
+  float vx = c.valid ? c.forward_mps : 0, yaw_rate = c.valid ? c.yaw_rate_dps * DEG2RAD : 0;
+  float vz = c.valid ? -c.climb_mps : 0;  // NED: +z is down
   const uint16_t TYPE_MASK_VEL_YAWRATE = 0x05C7;  // 1479: use vx,vy,vz + yaw_rate
   mavlink_message_t msg;
   mavlink_msg_set_position_target_local_ned_pack(
@@ -223,10 +218,21 @@ static void handleSerialCommands(float last_face_w_px) {
       } else {
         Serial.println("{\"error\":\"CAL needs a distance and a visible face\"}");
       }
-    } else if (line == "MODE GROUP") {
-      group_mode = true;
-    } else if (line == "MODE STICKY") {
-      group_mode = false;
+    } else if (line.startsWith("MODE ")) {
+      String m = line.substring(5);
+      m.toUpperCase();
+      int nm = m == "FOLLOW" || m == "STICKY" ? FOLLOW : m == "TRIPOD" ? TRIPOD : m == "GROUP" ? GROUP : -1;
+      if (nm < 0) {
+        Serial.println("{\"error\":\"MODE FOLLOW | TRIPOD | GROUP\"}");
+      } else {
+        mode = nm;
+        tracker.follow = mode == FOLLOW;
+        tracker.reset();
+        Serial.printf("{\"mode\":\"%s\"}\n", MODE_NAMES[mode]);
+      }
+    } else if (line == "RESET") {
+      tracker.reset();
+      Serial.println("{\"reset\":true}");
     } else if (line == "INFO") {
       Serial.printf("{\"cam\":{\"w\":%.0f,\"h\":%.0f,\"fx\":%.2f,\"fy\":%.2f,\"cx\":%.2f,\"cy\":%.2f,"
                     "\"hfov\":%.2f,\"vfov\":%.2f}}\n",
@@ -253,7 +259,11 @@ void setup() {
   dcfg.rangefinder_beam_deg = RANGEFINDER_BEAM_DEG;
   ctl.cfg.kp_yaw = KP_YAW; ctl.cfg.kp_pitch = KP_PITCH; ctl.cfg.deadband_deg = DEADBAND_DEG;
   ctl.cfg.max_yaw_rate_dps = MAX_YAW_RATE_DPS; ctl.cfg.max_pitch_rate_dps = MAX_PITCH_RATE_DPS;
-  ctl.cfg.hold_distance_m = HOLD_DISTANCE_M; ctl.cfg.max_speed_mps = MAX_SPEED_MPS;
+  ctl.cfg.follow_distance_m = FOLLOW_DISTANCE_M; ctl.cfg.max_speed_mps = FOLLOW_SPEED_MPS;
+  ctl.cfg.max_accel_mps2 = MAX_ACCEL_MPS2; ctl.cfg.search_yaw_dps = SEARCH_YAW_DPS;
+  ctl.cfg.vertical = PITCH_MODE == 1 ? V_CLIMB : PITCH_MODE == 0 ? V_GIMBAL : V_OFF;
+  ctl.cfg.kp_climb = CLIMB_PER_DEG; ctl.cfg.max_climb_mps = MAX_CLIMB_MPS;
+  tracker.follow = mode == FOLLOW;
   Serial.printf("{\"boot\":{\"model\":%d,\"w\":%d,\"h\":%d,\"fx\":%.2f,\"hfov\":%.2f}}\n",
                 MODEL_KIND, MODEL_W, MODEL_H, cam.fx, cam.hfovDeg());
 }
@@ -285,6 +295,8 @@ void loop() {
   Distances dist{};
   float target_dist = NAN;
   int chosen = -1;
+  static float last_yaw = 0;
+  bool group_mode = mode == GROUP;
 
   if (n > 0 && group_mode) {
     // aim at the centre of the box that encloses every face (same as Python)
@@ -311,17 +323,21 @@ void loop() {
                                dcfg, pose, range_m, &aim);
       target_dist = tracker.smoothDistance(dist.combined);
       if (!t.face_is_guess) last_face_w = t.face.w;
+      last_yaw = aim.yaw_deg;
     }
   }
+  bool lost = mode == FOLLOW && !aim_ptr && tracker.lost();
+  int search_dir = lost ? (last_yaw >= 0 ? 1 : -1) : 0;   // turn the way they were last seen
 
-  Command cmd = ctl.update(aim_ptr, target_dist, now / 1000.0f);
+  Command cmd = ctl.update(aim_ptr, target_dist, now / 1000.0f, mode, search_dir);
 #if USE_MAVLINK
   mavCommand(cmd);
 #endif
 
   // One JSON line per frame (same field names as the Python app).
-  Serial.printf("{\"t\":%.3f,\"n\":%d,\"target\":\"%s\",", now / 1000.0f, n,
-                aim_ptr ? (group_mode ? "group" : "face") : "none");
+  Serial.printf("{\"t\":%.3f,\"n\":%d,\"mode\":\"%s\",\"target\":\"%s\",", now / 1000.0f, n, MODE_NAMES[mode],
+                aim_ptr ? (group_mode ? "group" : "face") : (lost ? "lost" : "none"));
+  if (lost) Serial.printf("\"search\":\"%s\",", search_dir > 0 ? "right" : "left");
   if (aim_ptr && group_mode) Serial.printf("\"group_count\":%d,", n);
   if (aim_ptr) {
     printJsonNum("yaw_deg", aim.yaw_deg); printJsonNum("pitch_deg", aim.pitch_deg);
@@ -344,8 +360,10 @@ void loop() {
   }
   if (pose.valid) Serial.printf("\"pose\":{\"height_m\":%.2f,\"tilt_down_deg\":%.2f,\"roll_deg\":%.2f},",
                                 pose.height_m, pose.tilt_down_deg, pose.roll_deg);
-  Serial.printf("\"cmd\":{\"valid\":%s,\"yaw_rate_dps\":%.2f,\"pitch_rate_dps\":%.2f,\"forward_mps\":%.2f},",
-                cmd.valid ? "true" : "false", cmd.yaw_rate_dps, cmd.pitch_rate_dps, cmd.forward_mps);
+  Serial.printf("\"cmd\":{\"valid\":%s,\"yaw_rate_dps\":%.2f,\"pitch_rate_dps\":%.2f,\"forward_mps\":%.2f,"
+                "\"climb_mps\":%.2f,\"searching\":%s},",
+                cmd.valid ? "true" : "false", cmd.yaw_rate_dps, cmd.pitch_rate_dps, cmd.forward_mps, cmd.climb_mps,
+                cmd.searching ? "true" : "false");
   Serial.printf("\"perf_ms\":[%d,%d,%d]}\n", AI.perf().prepocess, AI.perf().inference, AI.perf().postprocess);
 
   handleSerialCommands(last_face_w);

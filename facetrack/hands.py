@@ -84,12 +84,17 @@ class GestureEngine:
         self._msg_until = 0.0
         self._msg = ""
 
-    def step(self, img_bgr, t: float, boxes, wall_t: Optional[float] = None):
+    def step(self, img_bgr, t: float, allow=("point", "photo"), wall_t: Optional[float] = None):
         """Returns (GestureResult, saved photo path or None).  img_bgr is the raw frame
-        (the photo is saved without any overlay)."""
+        (the photo is saved without any overlay).  allow: gestures active in the current
+        flight mode (see pipeline.mode_gestures); empty = hand detection is skipped."""
         import time
 
         import cv2
+        from .gestures import GestureResult
+        if not allow:
+            self.tracker.update([], (1, 1), t, ())
+            return GestureResult(), None
         h, w = img_bgr.shape[:2]
         small, k = img_bgr, 1.0
         if self.detect_width and w > self.detect_width:
@@ -98,7 +103,7 @@ class GestureEngine:
         hands = self.hands(small, t)
         for hd in hands:
             hd.landmarks = [(x * k, y * k) for x, y in hd.landmarks]
-        g = self.tracker.update(hands, boxes, (w, h), t)
+        g = self.tracker.update(hands, (w, h), t, allow)
         path = None
         if g.photo:
             os.makedirs(self.photo_dir, exist_ok=True)

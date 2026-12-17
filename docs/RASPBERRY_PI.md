@@ -1,0 +1,88 @@
+# Follow mode on a Raspberry Pi (on the drone)
+
+The Pi rides on the drone with a camera. It runs facetrack, picks a person, and sends velocity + yaw commands to
+the flight controller (ArduPilot, GUIDED mode) over a serial cable. It uses the same Python code as the laptop.
+
+```
+camera ──► Raspberry Pi (facetrack-webcam --mode follow --fly) ──UART MAVLink──► flight controller
+                └── optional: JSON over Wi-Fi (--udp) to your laptop to watch it
+```
+
+**Not tested on a real Pi or drone yet.** Everything except the Pi camera driver and the real flight controller has
+been run on a PC (including the exact MAVLink messages). Do the steps in order.
+
+## 1. Hardware
+
+* Raspberry Pi 5 (best) or Pi 4, 64-bit Raspberry Pi OS (Bookworm or newer).
+* A camera: the Pi camera module (`--source picam`) or any USB webcam (`--source 0`).
+* Wire the flight controller's TELEM2 port to the Pi's UART: FC TX to Pi GPIO15 (RX), FC RX to Pi GPIO14 (TX), GND
+  to GND. Don't power the Pi from the TELEM port.
+* On the Pi: `sudo raspi-config` → Interface Options → Serial Port → login shell **No**, serial hardware **Yes**,
+  then reboot. The port is `/dev/serial0`.
+* In ArduPilot (Mission Planner → Full Parameter List): `SERIAL2_PROTOCOL = 2` (MAVLink 2), `SERIAL2_BAUD = 921`
+  (921600 baud). Write the parameters and reboot the FC.
+
+## 2. Install
+
+```bash
+sudo apt update
+sudo apt install -y git python3-venv python3-picamera2     # picamera2 only needed for the Pi camera module
+git clone https://github.com/duckpop/facetrack.git && cd facetrack
+python3 -m venv --system-site-packages .venv && source .venv/bin/activate   # system packages: picamera2
+pip install -e ".[laptop,flight]"
+facetrack-download-models
+```
+
+## 3. Check it sees you (no flying)
+
+```bash
+facetrack-webcam --source picam --width 640 --height 480 --dfov 66 --mode follow --headless --json
+```
+
+Use your camera's field of view (`--dfov`; Camera Module 3 is about 66°, wide is about 102°). You should see
+JSON lines with `"mode": "follow"`, `"target": "face:1"` and a `distance_m`. Walk out of view: the target becomes
+`"lost"` with `"search": "left"` or `"right"` and the command has `"searching": true`. Have a friend walk in while
+you're gone: it must **not** lock onto them. Walk back in: it should take you back (it remembers your clothes).
+
+To watch from your laptop over Wi-Fi, add `--udp <laptop-ip>:5005` and on the laptop run
+`nc -ul 5005` (or read the UDP stream from your own script).
+
+Expect roughly 10–20 frames a second at 640×480 on a Pi 5 and less on a Pi 4 (estimated, not measured).
+
+## 4. Check the commands in the simulator (SITL)
+
+On a laptop with ArduPilot SITL (`sim_vehicle.py -v ArduCopter --console --map`), take off in GUIDED, then:
+
+```bash
+facetrack-webcam --mode follow --mavlink udp:127.0.0.1:14550 --fly
+```
+
+`--fly` is what makes it **send** commands. Without it, facetrack only reads height and attitude from the FC.
+
+## 5. Fly (props on only after 1–4 work)
+
+```bash
+facetrack-webcam --source picam --width 640 --height 480 --dfov 66 --headless \
+    --mode follow --follow-distance 5 --follow-speed 0.3 --search-yaw 15 \
+    --mavlink /dev/serial0 --mavlink-baud 921600 --mount-tilt 0 --fly
+```
+
+* Take off and hover in a normal mode, then switch to **GUIDED**. The FC only obeys facetrack in GUIDED; switching
+  to LOITER or another mode is your instant kill switch. Commands also stop on their own about 3 s after the Pi stops.
+* `--follow-speed` is the top speed in m/s (0.3 is a slow walk). `--accel` (default 0.5 m/s²) sets how gently it
+  speeds up and slows down.
+* `--follow-distance` uses the distance estimate (±10–25 %). Leave extra room.
+* `--search-yaw 0` makes it hover instead of turning when it loses you.
+* Tripod and group modes work the same way (`--mode tripod`): the drone only turns and goes up/down.
+
+The commands are body-frame velocity + yaw rate (`SET_POSITION_TARGET_LOCAL_NED`, `type_mask` 1479), the same
+message the ESP32 firmware sends. Up/down error becomes climb rate (`--vertical climb`, default) or a gimbal pitch
+rate (`--vertical gimbal`).
+
+## Using ROS 2 on the Pi instead
+
+Install Ubuntu Server for Raspberry Pi and ROS 2 (same steps as docs/ROS2.md), then
+`ros2 launch facetrack_ros facetrack.launch.py mode:=follow show_window:=false`. The node publishes the command on
+`/facetrack/cmd` (`geometry_msgs/Twist`: `linear.x` forward, `linear.z` up, `angular.z` yaw left). To fly with it,
+you need MAVROS and something that forwards `/facetrack/cmd` to `/mavros/setpoint_velocity/cmd_vel_unstamped`
+in the body frame. The plain Python route above is simpler and is what this guide recommends.

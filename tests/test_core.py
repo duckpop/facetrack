@@ -184,7 +184,7 @@ def test_pipeline_group_box_center_and_sticky():
     cam = CameraModel.from_fov(1280, 720, hfov_deg=70)
     a = synth_face(cam, -0.5, 0, 2.0)
     b = synth_face(cam, 0.5, 0, 1.5)
-    g = FaceTrackPipeline(cam, PipelineConfig(target_mode="group"))
+    g = FaceTrackPipeline(cam, PipelineConfig(mode="group"))
     res = run(g, [[a, b]] * 3)
     assert res.group.count == 2 and res.target_kind == "group"
     # aims at the middle of the box around everyone, not the average of face centres
@@ -193,7 +193,7 @@ def test_pipeline_group_box_center_and_sticky():
     assert res.target.center_px[0] == pytest.approx(gb.center[0], abs=1)
     assert res.target.center_px[1] == pytest.approx(gb.center[1], abs=1)
 
-    s = FaceTrackPipeline(cam, PipelineConfig(target_mode="sticky"))
+    s = FaceTrackPipeline(cam, PipelineConfig(mode="follow"))
     res = run(s, [[a, b]] * 3)
     first = res.target_kind
     # b (larger, closer) is picked first; it stays locked even when a gets bigger
@@ -245,11 +245,79 @@ def test_controller_deadband_limits_and_timeout():
     assert not ctl.update(None, None, 0.2).valid
 
 
-def test_controller_distance_hold():
+def test_controller_follow_distance_only_in_follow_mode():
     cam = CameraModel.from_fov(640, 480, hfov_deg=60)
-    ctl = AimController(ControlConfig(hold_distance_m=3.0, kp_distance=0.5, max_speed_mps=1.0))
-    assert ctl.update(aim_at(cam, (320, 240)), 4.0, 0).forward_mps == pytest.approx(0.5)
-    assert ctl.update(aim_at(cam, (320, 240)), 1.0, 0.1).forward_mps == pytest.approx(-1.0)
+    ctl = AimController(ControlConfig(follow_distance_m=3.0, kp_distance=0.5, max_speed_mps=1.0, max_accel_mps2=0))
+    c = (320, 240)
+    assert ctl.update(aim_at(cam, c), 4.0, 0, "follow").forward_mps == pytest.approx(0.5)
+    assert ctl.update(aim_at(cam, c), 1.0, 0.1, "follow").forward_mps == pytest.approx(-1.0)
+    for mode in ("tripod", "group"):   # rotate + up/down only
+        assert ctl.update(aim_at(cam, c), 10.0, 0.2, mode).forward_mps == 0
+
+
+def test_controller_follows_slowly():
+    cam = CameraModel.from_fov(640, 480, hfov_deg=60)
+    ctl = AimController(ControlConfig(follow_distance_m=3.0, max_speed_mps=0.5, max_accel_mps2=0.5))
+    speeds = [ctl.update(aim_at(cam, (320, 240)), 10.0, i * 0.1, "follow").forward_mps for i in range(15)]
+    assert speeds[0] == 0 and speeds[1] == pytest.approx(0.05)     # ramps up gently
+    assert max(speeds) == pytest.approx(0.5)                        # never faster than the follow speed
+
+
+def test_controller_climbs_instead_of_tilting():
+    cam = CameraModel.from_fov(640, 480, hfov_deg=60)
+    up = aim_at(cam, (320, 40))                                     # person above centre
+    c = AimController(ControlConfig(max_accel_mps2=0)).update(up, None, 0, "tripod")
+    assert c.climb_mps > 0 and c.pitch_rate_dps == 0 and c.forward_mps == 0
+    g = AimController(ControlConfig(vertical="gimbal")).update(up, None, 0, "tripod")
+    assert g.pitch_rate_dps > 0 and g.climb_mps == 0
+
+
+def test_controller_searches_when_follow_target_lost():
+    cam = CameraModel.from_fov(640, 480, hfov_deg=60)
+    ctl = AimController(ControlConfig(search_yaw_dps=20, lost_timeout_s=0.5))
+    ctl.update(aim_at(cam, (500, 240)), 4.0, 0.0, "follow")
+    assert not ctl.update(None, None, 0.2, "follow", search_dir=1).searching   # brief dropout: wait
+    c = ctl.update(None, None, 1.0, "follow", search_dir=-1)
+    assert c.valid and c.searching and c.yaw_rate_dps == -20 and c.forward_mps == pytest.approx(0, abs=0.5)
+    assert not ctl.update(None, None, 1.0, "tripod", search_dir=-1).valid      # tripod never searches
+
+
+def test_follow_mode_ignores_other_people_and_reacquires_by_clothes():
+    cam = CameraModel.from_fov(1280, 720, hfov_deg=70)
+    red, blue = (0.8, 0.1, 0.1, 0.0), (0.0, 0.1, 0.1, 0.8)
+    me = Detection(BBox(300, 300, 80, 100), 0.9, appearance=red)
+    pipe = FaceTrackPipeline(cam, PipelineConfig(mode="follow"))
+    res = run(pipe, [[me]] * 3)
+    mine = res.target_kind
+    # a bigger, closer stranger walks in: still following me
+    stranger = Detection(BBox(800, 250, 160, 200), 0.9, appearance=blue)
+    res = run(pipe, [[me, stranger]] * 3)
+    assert res.target_kind == mine
+    # I leave: lost (search towards where I was: left of centre), stranger is NOT followed
+    for i in range(15):
+        res = pipe.process([stranger], 10 + i * 0.1)
+    assert res.target_kind == "lost" and res.search_dir == -1 and res.target is None
+    # I come back somewhere else (new track id): recognised by my clothes
+    back = Detection(BBox(1000, 320, 80, 100), 0.9, appearance=red)
+    res = run(pipe, [[stranger, back]] * 3)
+    assert res.target is not None and res.target.center_px[0] > 1000
+    # reset: the next person seen becomes the new one
+    pipe.reset_lock()
+    res = run(pipe, [[stranger]] * 2)
+    assert res.target is not None and res.target.center_px[0] > 800
+
+
+def test_follow_without_clothes_info_relocks_only_when_alone():
+    cam = CameraModel.from_fov(1280, 720, hfov_deg=70)
+    me = Detection(BBox(300, 300, 80, 100), 0.9)
+    a, b = Detection(BBox(700, 300, 80, 100), 0.9), Detection(BBox(1000, 300, 80, 100), 0.9)
+    pipe = FaceTrackPipeline(cam, PipelineConfig(mode="follow"))
+    run(pipe, [[me]] * 3)
+    for i in range(15):
+        res = pipe.process([a, b], 10 + i * 0.1)
+    assert res.target_kind == "lost"
+    res = run(pipe, [[b]] * 15)
+    assert res.target is not None
 
 
 # ---------------------------------------------------------------- sscma
@@ -387,5 +455,18 @@ def test_group_aims_at_box_center_not_centroid():
     # three people: two close together on the left, one on the right
     dets = [Detection(BBox(100, 300, 60, 60), 0.9), Detection(BBox(180, 300, 60, 60), 0.9),
             Detection(BBox(900, 200, 120, 140), 0.9)]
-    res = run(FaceTrackPipeline(cam, PipelineConfig(target_mode="group")), [dets] * 3)
+    res = run(FaceTrackPipeline(cam, PipelineConfig(mode="group")), [dets] * 3)
     assert res.target.center_px == pytest.approx(((100 + 1020) / 2, (200 + 360) / 2), abs=0.5)
+
+
+def test_appearance_signature_tells_clothes_apart():
+    np = pytest.importorskip("numpy")
+    pytest.importorskip("cv2")
+    from facetrack.appearance import add_signatures
+    from facetrack.pipeline import appearance_similarity as sim
+    img = np.zeros((480, 640, 3), np.uint8)
+    img[200:480, 100:250] = (0, 0, 200)      # red shirt
+    img[200:480, 400:550] = (200, 50, 0)     # blue shirt
+    a, b, c = (Detection(BBox(x, y, 70, 90)) for x, y in ((140, 100), (440, 100), (150, 110)))
+    add_signatures(img, [a, b, c])
+    assert sim(a.appearance, c.appearance) > 0.9 > 0.1 > sim(a.appearance, b.appearance)

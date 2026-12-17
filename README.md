@@ -5,7 +5,20 @@ Finds people's faces in a camera image, puts boxes around them, and returns:
 1. **Approximate distance** to each face, from two independent methods (plus a fused value).
 2. **Where the face is and how to turn** to centre it: pixel offset from the image centre,
    and the exact **yaw / pitch angles** the camera must rotate. It also gives the same for
-   the centroid of a group, and rate commands for a drone or gimbal.
+   the box around a group, and rate commands for a drone or gimbal.
+
+## Flight modes
+
+| Mode | Who it tracks | How the drone moves | Hand gestures |
+|---|---|---|---|
+| `follow` | the **first person it sees**, and nobody else. If they leave, it waits for them; it recognises them again by the colours of their clothes | turns, goes up/down, and moves **slowly** forward/back to keep `--follow-distance` (default 4 m, top speed 0.5 m/s). When the person is lost it **turns on the spot** toward where they were last seen until it finds them | none |
+| `tripod` (default) | one person, whoever is there (keeps the same one while visible) | turns and goes up/down only, never forward/back | **point**: your fingertip counts like a second person, so the camera centres the box around you *and* your finger. A finger with no person = no tracking. **Open palm** held ~0.6 s = photo |
+| `group` | everyone: centres the box around all faces | turns and goes up/down only | **open palm** photo only |
+
+Switch with `--mode follow|tripod|group`, the **G** key in the window, `MODE FOLLOW` on the ESP32's USB serial, or
+`ros2 topic pub --once /facetrack/set_mode std_msgs/msg/String "{data: follow}"` in ROS 2. **R** (or `RESET`,
+or `/facetrack/reset_lock`) makes follow mode forget its person and lock onto the next one.
+Follow mode is meant to run on a Raspberry Pi on the drone: see [docs/RASPBERRY_PI.md](docs/RASPBERRY_PI.md).
 
 It works with **any camera** because everything is computed from a camera model that you
 can build from whatever specs you have. The same core runs in three places:
@@ -20,7 +33,7 @@ can build from whatever specs you have. The same core runs in three places:
 ```
 detector (any) ──► Detection list ──► FaceTrackPipeline ──► FrameResult ──► AimController ──► Command
                     (boxes, landmarks)   camera model,        faces, distances,   P+D, deadband,     yaw/pitch rate,
-                                         tracker, targeting   yaw/pitch, group    limits             forward speed
+                                         tracker, mode        yaw/pitch, group    limits, smoothing  climb, forward speed
 ```
 
 The core in `facetrack/` (`camera`, `geometry`, `tracker`, `pipeline`, `control`, `sscma`, `types`)
@@ -38,7 +51,7 @@ facetrack-download-models          # YuNet face model, ~230 kB (gives eye landma
 facetrack-webcam                   # default webcam, generic 70° diagonal FOV
 ```
 
-Keys: `q` quit · `g` cycle target mode (sticky / group / largest / closest / pointed) · `1`–`9` lock onto a track id ·
+Keys: `q` quit · `g` next mode (follow / tripod / group) · `r` follow a new person · `1`–`9` lock onto a track id ·
 `k` self-calibrate (see below) · `s` save the camera model to `camera.json`.
 
 Useful flags:
@@ -49,9 +62,9 @@ facetrack-webcam --calib camera.json       # a calibration file (best)
 facetrack-webcam --persons                 # add the body detector -> body-height cue + feet for method 2
 facetrack-webcam --persons --cam-height 1.1 --cam-tilt 10   # camera on a tripod: enables method 2
 facetrack-webcam --persons --mavlink udp:127.0.0.1:14550    # live height/attitude from a drone or ArduPilot SITL
-facetrack-webcam --target group            # aim at the middle of everyone
-facetrack-webcam --gestures                 # point = mark a spot, open palm = photo (needs mediapipe, see docs/ROS2.md)
-facetrack-webcam --gestures --target pointed   # aim follows where you point
+facetrack-webcam --mode group              # aim at the middle of everyone
+facetrack-webcam --gestures                 # tripod mode: finger joins you in the shot, open palm = photo (needs mediapipe, see docs/ROS2.md)
+facetrack-webcam --mode follow --follow-distance 5 --follow-speed 0.3   # follow one person, slowly
 facetrack-webcam --json --headless         # just print results (pipe into anything)
 facetrack-webcam --source clip.mp4 --save out.mp4
 facetrack-webcam --source photo.jpg --save out.jpg
