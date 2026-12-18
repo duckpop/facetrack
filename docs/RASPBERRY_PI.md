@@ -79,6 +79,37 @@ The commands are body-frame velocity + yaw rate (`SET_POSITION_TARGET_LOCAL_NED`
 message the ESP32 firmware sends. Up/down error becomes climb rate (`--vertical climb`, default) or a gimbal pitch
 rate (`--vertical gimbal`).
 
+## Just the distance from the Grove (your own follow code)
+
+Plug the Grove Vision AI V2 straight into the Pi by USB-C (no ESP32 needed) and flash a face model on it with
+SenseCraft AI. Then:
+
+```bash
+pip install -e ".[grove]"
+python examples/grove_distance.py /dev/ttyACM0
+```
+
+prints `1.29 m away, 5.2 deg right, +3.4 deg up/down` for every frame. In your own code:
+
+```python
+from facetrack.grove import GroveDistance
+for r in GroveDistance("/dev/ttyACM0", model="face"):
+    if r.found:
+        r.distance_m, r.yaw_deg, r.pitch_deg      # metres; + = right; + = up
+```
+
+Pass `pose=CameraPose(height_m, tilt_down_deg)` (or call `set_pose()` with live values) to add method 2.
+`facetrack-grove --port /dev/ttyACM0 --json` gives the same as JSON lines, and `--udp 127.0.0.1:5005` sends them to
+another program.
+
+## Hand gestures on the Pi
+
+Gestures need a camera image on the Pi (Pi camera or USB webcam), not the Grove: install mediapipe as in
+docs/ROS2.md ("Hand gestures"; on Raspberry Pi OS use `pip install --no-deps mediapipe ...` inside the venv), then
+`facetrack-webcam --source picam --gestures --mode tripod`. Expect a lower frame rate than a laptop.
+The Grove can't do the finger target (no hand-landmark model, one model at a time). SenseCraft has a
+rock-paper-scissors gesture model for it ("paper" = open palm), but it replaces the face model while it runs.
+
 ## Using ROS 2 on the Pi instead
 
 Install Ubuntu Server for Raspberry Pi and ROS 2 (same steps as docs/ROS2.md), then
