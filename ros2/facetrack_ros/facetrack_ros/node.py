@@ -60,14 +60,13 @@ from sensor_msgs.msg import CameraInfo, CompressedImage, Image, Range
 from std_msgs.msg import Empty, Header, String
 
 from facetrack import AimController, CameraModel, ControlConfig, FaceTrackPipeline, PipelineConfig
-from facetrack.appearance import add_signatures
 from facetrack.cli.common import result_json
-from facetrack.detectors import make_detector
+from facetrack.detectors import make_detector, shrink
 from facetrack.draw import MODE_KEYS, draw, draw_mode_bar
 from facetrack.faceid import FaceId
 from facetrack.geometry import CameraPose, pose_from_flight_controller
 from facetrack.hands import GestureEngine, try_make_hands
-from facetrack.pipeline import check_mode, next_mode
+from facetrack.pipeline import next_mode
 from facetrack.sscma import LABELS, SSCMASerial, parse_invoke
 
 from .capture import open_camera
@@ -151,8 +150,8 @@ class FaceTrackNode(Node):
             follow_distance_m=p("follow_distance_m"), max_speed_mps=p("follow_speed_mps"),
             max_accel_mps2=p("accel_mps2"), search_yaw_dps=p("search_yaw_dps"), vertical=p("vertical"),
             max_yaw_rate_dps=p("max_yaw_rate_dps")))
-        self.pipe = None                  # made on the first frame, when the camera is known
-        self.info_cam = None
+        self.pipe = FaceTrackPipeline(None, cfg)   # each frame brings its camera
+        self.image_cam = None             # input:=image: from camera_info, else from the parameters
         self.dev = self.cap = None        # the Grove or webcam, when this node reads it directly
         self.v = {}   # live inputs: name -> (value, time)
 
@@ -186,7 +185,7 @@ class FaceTrackNode(Node):
             if p("gestures"):
                 hands = try_make_hands(p("gesture_model") or None, log=self.get_logger().warning)
                 if hands is not None:
-                    self.gest = GestureEngine(hands, p("photo_dir"), p("detect_width"))
+                    self.gest = GestureEngine(hands, p("photo_dir"), self.get_logger().info, p("detect_width"))
                     self.get_logger().info(f"hand gestures on (photos and videos go to {self.gest.photo_dir})")
         if source == "image":
             # Keep only the newest frame: if detection is slower than the camera we skip
@@ -237,10 +236,7 @@ class FaceTrackNode(Node):
             agl = self._get("agl")
             return pose_from_flight_controller(agl if agl is not None else veh[0], veh[1], veh[2],
                                                self._p("mount_tilt_deg"))
-        cp = self._get("cam_pose")
-        if cp is not None:
-            return cp
-        return self.cfg.default_pose
+        return self._get("cam_pose")
 
     # ------------------------------------------------------------------ image
     def on_info(self, msg: CameraInfo):
@@ -248,12 +244,7 @@ class FaceTrackNode(Node):
         if k[0] <= 0:
             return
         dist = tuple(msg.d[:5]) if msg.distortion_model in ("plumb_bob", "rational_polynomial") else ()
-        self.info_cam = CameraModel(msg.width, msg.height, k[0], k[4], k[2], k[5], dist, "camera_info")
-
-    def _camera(self, w, h):
-        if self.info_cam is not None:
-            return self.info_cam.scaled(w, h)
-        return camera_from_params(self, w, h)
+        self.image_cam = CameraModel(msg.width, msg.height, k[0], k[4], k[2], k[5], dist, "camera_info")
 
     def _grove_camera(self, w, h):
         p = self._p
@@ -262,37 +253,29 @@ class FaceTrackNode(Node):
         return CameraModel.from_preset("grove_vai_v2_ov5647_62", w, h)
 
     def set_mode(self, mode: str) -> None:
+        if mode == self.cfg.mode:
+            return
         try:
-            check_mode(mode)
+            self.pipe.set_mode(mode)
         except ValueError as e:
             self.get_logger().error(str(e))
             return
-        if mode == self.cfg.mode:
-            return
-        if self.pipe is not None:
-            self.pipe.set_mode(mode)
-        else:
-            self.cfg.mode = mode
-        self.ctl.reset()
         self._switched_at = time.monotonic()
         self.get_logger().info(f"mode: {mode}")
 
     def reset_lock(self) -> None:
-        if self.pipe is not None:
-            self.pipe.reset_lock()
+        self.pipe.reset_lock()
         self.get_logger().info("lock cleared: following the next person seen")
 
-    def _run(self, cam, dets, header, gres=None, photo=None, face_sig=None):
-        if self.pipe is None:
-            self.pipe = FaceTrackPipeline(cam, self.cfg)
+    def _run(self, cam, dets, header, gres=None, face_sig=None):
+        if cam != self.pipe.camera:
+            self.pipe.camera = cam
             self.get_logger().info(f"camera {cam.name}: {cam.width}x{cam.height}, HFOV {cam.hfov_deg:.1f} deg")
-        elif cam != self.pipe.camera:
-            self.pipe.set_camera(cam)
         t = _stamp_s(header)
         res = self.pipe.process(dets, t, self.current_pose(), self._get("fwd"),
                                 gres.finger_px if gres else None, face_sig)
         cmd = self.ctl.update(res.target, res.target_distance_m, t, res.mode, res.search_dir)
-        self._publish(res, cmd, header, gres, photo)
+        self._publish(res, cmd, header, gres)
         return res, cmd
 
     def on_image(self, msg: Image):
@@ -302,7 +285,9 @@ class FaceTrackNode(Node):
             self.get_logger().error(str(e), throttle_duration_sec=5.0)
             return
         h, w = img.shape[:2]
-        self._process_frame(img, self._camera(w, h), msg.header)
+        if self.image_cam is None:
+            self.image_cam = camera_from_params(self, w, h)
+        self._process_frame(img, self.image_cam.scaled(w, h), msg.header)
 
     def _open_webcam(self):
         p = self._p
@@ -314,7 +299,7 @@ class FaceTrackNode(Node):
         self.webcam_cam = camera_from_params(self, w, h)
         self.get_logger().info(f"webcam {dev} ({how}): {w}x{h} @ {self.cap.get(cv2.CAP_PROP_FPS):.0f} fps reported, "
                                f"HFOV {self.webcam_cam.hfov_deg:.1f} deg ({self.webcam_cam.name})")
-        self._frame, self._frame_id, self._done_id = frame, 1, 0
+        self._frame = frame               # the newest one, until it is processed
         self._lock = threading.Lock()
         self._running = True
         threading.Thread(target=self._grab_loop, daemon=True).start()
@@ -332,28 +317,22 @@ class FaceTrackNode(Node):
                 time.sleep(0.01)
                 continue
             with self._lock:
-                self._frame, self._frame_id = frame, self._frame_id + 1
+                self._frame = frame
             if self.is_file:
                 time.sleep(period)  # play files at real speed
 
     def _on_webcam_tick(self):
         with self._lock:
-            if self._frame_id == self._done_id:
-                return
-            frame, self._done_id = self._frame, self._frame_id
-        self._process_frame(frame, self.webcam_cam, self._header("camera"))
+            frame, self._frame = self._frame, None
+        if frame is not None:
+            self._process_frame(frame, self.webcam_cam, self._header("camera"))
 
     def _header(self, frame_id) -> Header:
         return Header(stamp=self.get_clock().now().to_msg(), frame_id=frame_id)
 
     def _detect(self, img):
-        dw = self._p("detect_width")
-        h, w = img.shape[:2]
-        if not dw or w <= dw:
-            return self.detect(img)
-        s = dw / w
-        dets = self.detect(cv2.resize(img, (dw, int(round(h * s))), interpolation=cv2.INTER_AREA))
-        k = 1.0 / s
+        small, k = shrink(img, self._p("detect_width"))
+        dets = self.detect(small)
         for d in dets:
             d.bbox = d.bbox.scaled(k, k)
             d.landmarks = {n: (x * k, y * k) for n, (x, y) in d.landmarks.items()}
@@ -362,22 +341,15 @@ class FaceTrackNode(Node):
     def _process_frame(self, img, cam, header):
         t0 = time.monotonic()
         dets = self._detect(img)
-        face_sig = None
-        if self.cfg.mode == "follow":       # recognise the followed person after a loss
-            add_signatures(img, dets)       # by clothes colours
-            face_sig = self.face_id.on(img)   # by face
-        gres = photo = None
-        if self.gest is not None and self.pipe is not None:
-            gres, photo = self.gest.step(img, _stamp_s(header), self.pipe.gestures_allowed(), self.pipe.hand_owners())
-            msg = self.pipe.on_gesture(gres.fired, gres.fired_px)
-            if msg:
-                self.ctl.reset()
-                self.get_logger().info(msg)
+        mode = self.cfg.mode
+        face_sig = self.face_id.on(img, dets) if mode == "follow" else None
+        gres = None
+        if self.gest is not None:
+            gres = self.gest.step(img, _stamp_s(header), self.pipe)
+            if self.cfg.mode != mode:
                 self._switched_at = time.monotonic()
-            if gres.fired == "video":
-                self.get_logger().info(f"video {'started: ' + gres.video if gres.video else 'stopped'}")
         self.stats["det_ms"] += (time.monotonic() - t0) * 1000
-        res, cmd = self._run(cam, dets, header, gres, photo, face_sig)
+        res, cmd = self._run(cam, dets, header, gres, face_sig)
         self._debug_outputs(img, res, cmd, header, gres)
         st = self.stats
         st["n"] += 1
@@ -394,7 +366,7 @@ class FaceTrackNode(Node):
             self._warned_display = True
         return False
 
-    def _debug_outputs(self, img, res, cmd, header, gres=None):
+    def _debug_outputs(self, img, res, cmd, header, gres):
         publish = self._p("publish_debug_image")
         want_raw = publish and self.pub_dbg.get_subscription_count() > 0
         want_jpg = publish and self.pub_dbg_c.get_subscription_count() > 0
@@ -442,13 +414,12 @@ class FaceTrackNode(Node):
             self._run(self.grove_cam, dets, self._header("grove_camera"))
 
     # ---------------------------------------------------------------- outputs
-    def _publish(self, res, cmd, header, gres=None, photo=None):
-        self.pub_json.publish(String(data=result_json(res, cmd, gres, photo)))
+    def _publish(self, res, cmd, header, gres):
+        self.pub_json.publish(String(data=result_json(res, cmd, gres)))
         if res.finger is not None:
             self.pub_finger.publish(_vec(header, res.finger.yaw_deg, res.finger.pitch_deg, None))
-        if photo:
-            self.pub_photo.publish(String(data=photo))
-            self.get_logger().info(f"photo saved: {photo}")
+        if gres is not None and gres.photo:
+            self.pub_photo.publish(String(data=gres.photo))
         if res.target is not None:
             self.pub_aim.publish(_vec(header, res.target.yaw_deg, res.target.pitch_deg, res.target_distance_m))
         self.pub_dist.publish(_vec(header, res.target_distance_m, res.target_distance_size_m,

@@ -7,7 +7,7 @@ from setuptools import setup
 setup(
     name="facetrack_ros",
     version="0.2.0",
-    packages=["facetrack_ros", "facetrack", "facetrack.detectors", "facetrack.cli"],
+    packages=["facetrack_ros", "facetrack", "facetrack.cli"],
     data_files=[
         ("share/ament_index/resource_index/packages", ["resource/facetrack_ros"]),
         ("share/facetrack_ros", ["package.xml"]),

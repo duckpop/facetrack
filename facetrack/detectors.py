@@ -1,4 +1,4 @@
-"""OpenCV-based detectors for laptop testing.
+"""OpenCV-based detectors.  Each one is a callable: ``detect(image_bgr) -> List[Detection]``.
 
 * YuNet  (recommended): fast DNN face detector shipped with OpenCV >= 4.8 as
   ``cv2.FaceDetectorYN``; gives 5 landmarks (eyes, nose, mouth corners), which
@@ -12,27 +12,28 @@
 from __future__ import annotations
 
 import os
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 import cv2
 
-from ..hands import DEFAULT_MODEL_DIR
-from ..types import BBox, Detection
+from .models import YUNET, find_model
+from .types import BBox, Detection
 
-YUNET_FILE = "face_detection_yunet_2023mar.onnx"
-YUNET_URL = ("https://github.com/opencv/opencv_zoo/raw/main/models/"
-             "face_detection_yunet/" + YUNET_FILE)
+
+def shrink(img, width: int) -> Tuple[object, float]:
+    """(img at most ``width`` wide (0 = as it is), how many times smaller it became)."""
+    h, w = img.shape[:2]
+    if not width or w <= width:
+        return img, 1.0
+    k = w / width
+    return cv2.resize(img, (width, int(round(h / k))), interpolation=cv2.INTER_AREA), k
 
 
 class YuNetFaceDetector:
     face_box_aspect = 1.25   # typical box height / width (used for the face_height method)
 
     def __init__(self, model_path: Optional[str] = None):
-        model_path = model_path or os.path.join(DEFAULT_MODEL_DIR, YUNET_FILE)
-        if not os.path.exists(model_path) or os.path.getsize(model_path) < 10000:
-            raise FileNotFoundError(
-                f"YuNet model not found at {model_path}. Run: python -m facetrack.cli.download_models")
-        self.net = cv2.FaceDetectorYN.create(model_path, "", (320, 320), 0.6, 0.3, 5000)
+        self.net = cv2.FaceDetectorYN.create(find_model(YUNET, model_path), "", (320, 320), 0.6, 0.3, 5000)
         self._size = None
 
     def __call__(self, img) -> List[Detection]:

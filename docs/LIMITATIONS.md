@@ -85,7 +85,7 @@ Tested during development ([56 tests, kept in the git history](https://github.co
 
 **Not tested here:**
 
-* A live webcam, the YuNet model (it couldn't be downloaded in the build environment), the real Grove Vision AI V2,
+* A live webcam, the real Grove Vision AI V2,
   compiling with the ESP32 toolchain, the `--mavlink` laptop link against SITL or a real FC, the ROS 2 node with a real webcam or MAVROS (it was built and run on ROS 2 Lyrical with a video file, image topic and a simulated Grove), and any flight. Expect small fixes on first contact with hardware.
 
 ## Flying safely

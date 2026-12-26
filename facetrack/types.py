@@ -30,10 +30,6 @@ class BBox:
     def from_center(cls, cx: float, cy: float, w: float, h: float) -> "BBox":
         return cls(cx - w / 2.0, cy - h / 2.0, w, h)
 
-    @classmethod
-    def from_corners(cls, x1: float, y1: float, x2: float, y2: float) -> "BBox":
-        return cls(min(x1, x2), min(y1, y2), abs(x2 - x1), abs(y2 - y1))
-
     @property
     def center(self) -> Point:
         return (self.x + self.w / 2.0, self.y + self.h / 2.0)
@@ -61,15 +57,11 @@ class BBox:
         return inter / union if union > 0 else 0.0
 
     def union(self, other: "BBox") -> "BBox":
-        return BBox.from_corners(
-            min(self.x, other.x), min(self.y, other.y),
-            max(self.x2, other.x2), max(self.y2, other.y2),
-        )
+        x, y = min(self.x, other.x), min(self.y, other.y)
+        return BBox(x, y, max(self.x2, other.x2) - x, max(self.y2, other.y2) - y)
 
     def scaled(self, sx: float, sy: float) -> "BBox":
         return BBox(self.x * sx, self.y * sy, self.w * sx, self.h * sy)
-
-
 
 
 @dataclass
@@ -79,8 +71,8 @@ class Detection:
     label: "face" or "person".  A person detection may carry landmarks (e.g.
     from a pose model) from which a face is derived.
 
-    landmarks understood: left_eye, right_eye, nose, left_ear, right_ear (left/right
-    are the *person's*, but only distances between them are used).
+    landmarks understood: left_eye, right_eye, nose, left_ear, right_ear, mouth_left,
+    mouth_right (left/right are the *person's*).
     """
 
     bbox: BBox
@@ -125,6 +117,7 @@ class FaceResult:
     derived_from_person: bool = False     # True if the face box was guessed from a body box
     person_bbox: Optional[BBox] = None
     landmarks: Dict[str, Point] = field(default_factory=dict)
+    appearance: Optional[Tuple[float, ...]] = None   # clothes colours, see Detection
 
 
 @dataclass

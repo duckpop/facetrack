@@ -80,12 +80,9 @@ class GroveDistance:
     def process_event(self, ev: dict) -> Reading:
         dets, wh = parse_invoke(ev, self.labels, self.default)
         if wh and not self._fixed_camera and wh != (self.pipe.camera.width, self.pipe.camera.height):
-            self.pipe.set_camera(CameraModel.from_preset(PRESET, *wh))
+            self.pipe.camera = CameraModel.from_preset(PRESET, *wh)
         res = self.pipe.process(dets, time.time() - self.t0)
         t = res.target
         return Reading(res.timestamp, t is not None, res.target_distance_m, res.target_distance_size_m,
                        res.target_distance_ground_m, t.yaw_deg if t else None, t.pitch_deg if t else None,
                        len(res.faces), res)
-
-    def close(self) -> None:
-        self.dev.stop()

@@ -101,9 +101,8 @@ A value of `.nan` means "not available". For example, method 2 shows `.nan` unti
 | `/facetrack/distance` | `geometry_msgs/Vector3Stamped` | x best, y method 1 (body size), z method 2 (ground plane) |
 | `/facetrack/aim` | `geometry_msgs/Vector3Stamped` | x yaw deg, y pitch deg, z distance |
 | `/facetrack/cmd` | `geometry_msgs/Twist` | `angular.z` yaw rate rad/s (+ = left, ROS convention), `linear.z` climb m/s (+ = up), `linear.x` forward m/s (follow mode only), `angular.y` gimbal pitch rate (only with `vertical:=gimbal`) |
-| `/facetrack/debug_image` | `sensor_msgs/Image` | annotated frame (image input only) |
+| `/facetrack/debug_image` | `sensor_msgs/Image` | annotated frame (not with the Grove) |
 | `/camera/image_raw`, `/camera/camera_info` | | from the webcam node; `camera_info` holds the intrinsics built from your specs |
-
 | `/facetrack/finger` | `geometry_msgs/Vector3Stamped` | your fingertip (tripod + gestures): x yaw deg, y pitch deg |
 | `/facetrack/photo` | `std_msgs/String` | path of each photo taken with an open palm |
 

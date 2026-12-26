@@ -20,7 +20,6 @@ import time
 
 import cv2
 
-from ..appearance import add_signatures
 from ..camera import CameraModel
 from ..control import AimController
 from ..detectors import make_detector
@@ -29,8 +28,8 @@ from ..faceid import FaceId
 from ..hands import GestureEngine, try_make_hands
 from ..pipeline import FaceTrackPipeline, next_mode
 from .common import (Outputs, add_camera_args, add_output_args, add_pipeline_args, camera_from_args,
-                     control_config_from_args, current_pose, make_flight_link, pipeline_config_from_args,
-                     run_controller)
+                     control_config_from_args, current_pose, log, make_flight_link,
+                     pipeline_config_from_args, run_controller)
 
 
 class PiCamera:
@@ -103,8 +102,8 @@ def main(argv=None) -> int:
     h, w = frame.shape[:2]  # what the camera actually gives, not what we asked for
 
     cam = camera_from_args(a, w, h)
-    print(f"[facetrack] camera {cam.name or '?'}: {w}x{h}, fx={cam.fx:.1f} fy={cam.fy:.1f}, "
-          f"HFOV {cam.hfov_deg:.1f}°, VFOV {cam.vfov_deg:.1f}°", file=sys.stderr)
+    log(f"camera {cam.name or '?'}: {w}x{h}, fx={cam.fx:.1f} fy={cam.fy:.1f}, "
+        f"HFOV {cam.hfov_deg:.1f}°, VFOV {cam.vfov_deg:.1f}°")
     detect = make_detector(a.detector, a.persons, a.yunet_model)
     pipe = FaceTrackPipeline(cam, pipeline_config_from_args(a))
     # face box height differs per detector
@@ -112,12 +111,12 @@ def main(argv=None) -> int:
     if is_image:
         pipe.cfg.tracker.min_hits = 1
     ctl = AimController(control_config_from_args(a))
-    face_id = FaceId(log=lambda m: print(f"[facetrack] {m}", file=sys.stderr))
+    face_id = FaceId(log)
     gest = None
     if a.gestures:
-        hands = try_make_hands(log=lambda m: print(f"[facetrack] {m}", file=sys.stderr))
+        hands = try_make_hands(log=log)
         if hands is not None:
-            gest = GestureEngine(hands, a.photo_dir)
+            gest = GestureEngine(hands, a.photo_dir, log)
 
     n, t0, writer = 0, time.time(), None
     switched_at = 0.0
@@ -127,25 +126,16 @@ def main(argv=None) -> int:
         now = time.time() - t0
         pose, rng = current_pose(pipe.cfg, link)
         dets = detect(frame)
-        face_sig = None
-        if pipe.cfg.mode == "follow":     # recognise the person again after a loss
-            add_signatures(frame, dets)   # by clothes colours
-            face_sig = face_id.on(frame)  # by face
-        gres = photo = None
+        mode = pipe.cfg.mode
+        face_sig = face_id.on(frame, dets) if mode == "follow" else None
+        gres = None
         if gest is not None:
-            gres, photo = gest.step(frame, now, pipe.gestures_allowed(), pipe.hand_owners())
-            msg = pipe.on_gesture(gres.fired, gres.fired_px)
-            if msg:
-                ctl.reset()
-                print(f"[facetrack] {msg}", file=sys.stderr)
+            gres = gest.step(frame, now, pipe)
+            if pipe.cfg.mode != mode:
                 switched_at = time.time()
-            if gres.fired == "video":
-                print(f"[facetrack] video {'started: ' + gres.video if gres.video else 'stopped'}", file=sys.stderr)
-            if photo:
-                print(f"[facetrack] photo saved: {photo}", file=sys.stderr)
         res = pipe.process(dets, now, pose, rng, gres.finger_px if gres else None, face_sig)
         cmd = run_controller(ctl, res, now, link)
-        outs.emit(res, cmd, pose, gres, photo)
+        outs.emit(res, cmd, pose, gres)
         if a.save or not a.headless:
             draw(frame, res, pipe.camera, cmd)
             if gest is not None:
@@ -169,26 +159,23 @@ def main(argv=None) -> int:
                 new_mode = next_mode(pipe.cfg.mode)
             if new_mode and new_mode != pipe.cfg.mode:
                 pipe.set_mode(new_mode)
-                ctl.reset()
                 switched_at = time.time()
-                print(f"[facetrack] mode: {pipe.cfg.mode}", file=sys.stderr)
+                log(f"mode: {new_mode}")
             if key == ord("r"):
                 pipe.reset_lock()
-                print("[facetrack] lock cleared: following the next person seen", file=sys.stderr)
+                log("lock cleared: following the next person seen")
             if key == ord("s"):
-                cam.save_json("camera.json")
-                print("[facetrack] saved camera.json", file=sys.stderr)
+                pipe.camera.save_json("camera.json")
+                log("saved camera.json")
             if key == ord("k"):
                 faces = [f for f in res.faces if not f.derived_from_person]
                 if not a.known_distance or not faces:
-                    print("[facetrack] K needs --known-distance and a visible face", file=sys.stderr)
+                    log("K needs --known-distance and a visible face")
                 else:
                     f = max(faces, key=lambda f: f.bbox.area)
-                    cam = CameraModel.from_known_face(w, h, f.bbox.w, a.known_distance,
-                                                      pipe.cfg.distance.face_width_m)
-                    pipe.set_camera(cam)
-                    print(f"[facetrack] self-calibrated: fx=fy={cam.fx:.1f}px, HFOV {cam.hfov_deg:.1f}°"
-                          " (press S to save)", file=sys.stderr)
+                    pipe.camera = cam = CameraModel.from_known_face(w, h, f.bbox.w, a.known_distance,
+                                                                    pipe.cfg.distance.face_width_m)
+                    log(f"self-calibrated: fx=fy={cam.fx:.1f}px, HFOV {cam.hfov_deg:.1f}° (press S to save)")
         n += 1
         if is_image or (a.max_frames and n >= a.max_frames):
             break

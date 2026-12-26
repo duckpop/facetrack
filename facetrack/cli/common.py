@@ -14,6 +14,10 @@ from ..geometry import CameraPose, DistanceConfig
 from ..pipeline import MODES, PipelineConfig
 
 
+def log(msg: str) -> None:
+    print(f"[facetrack] {msg}", file=sys.stderr)
+
+
 def add_camera_args(ap: argparse.ArgumentParser) -> None:
     g = ap.add_argument_group("camera specs (pick one; priority top to bottom)")
     g.add_argument("--calib", help="calibration file (.json from facetrack-calibrate, or OpenCV .yaml)")
@@ -100,7 +104,7 @@ def control_config_from_args(a) -> ControlConfig:
                          max_accel_mps2=a.accel, search_yaw_dps=a.search_yaw, vertical=a.vertical)
 
 
-def result_json(res, cmd=None, gest=None, photo_path=None) -> str:
+def result_json(res, cmd, gest=None) -> str:
     def r(x):
         return round(x, 3) if isinstance(x, float) else x
     out = {
@@ -143,12 +147,11 @@ def result_json(res, cmd=None, gest=None, photo_path=None) -> str:
         out["gestures"] = [g for g in gest.gestures if g]
         if gest.video:
             out["video"] = gest.video
-    if photo_path:
-        out["photo"] = photo_path
-    if cmd is not None:
-        out["cmd"] = {"valid": cmd.valid, "yaw_rate_dps": r(cmd.yaw_rate_dps),
-                      "pitch_rate_dps": r(cmd.pitch_rate_dps), "forward_mps": r(cmd.forward_mps),
-                      "climb_mps": r(cmd.climb_mps), "searching": cmd.searching}
+        if gest.photo:
+            out["photo"] = gest.photo
+    out["cmd"] = {"valid": cmd.valid, "yaw_rate_dps": r(cmd.yaw_rate_dps),
+                  "pitch_rate_dps": r(cmd.pitch_rate_dps), "forward_mps": r(cmd.forward_mps),
+                  "climb_mps": r(cmd.climb_mps), "searching": cmd.searching}
     return json.dumps(out, ensure_ascii=False)
 
 
@@ -168,7 +171,7 @@ def add_output_args(ap: argparse.ArgumentParser) -> None:
     g.add_argument("--udp", help="send each frame's JSON line to HOST:PORT over UDP (e.g. 127.0.0.1:5005)")
 
 
-def csv_row(res, cmd=None, pose=None) -> list:
+def csv_row(res, cmd, pose) -> list:
     t, sel = res.target, res.target_face
     cues = {e.method: e.distance_m for e in sel.distances} if sel else {}
 
@@ -181,9 +184,7 @@ def csv_row(res, cmd=None, pose=None) -> list:
              r(t.offset_px[0] if t else None), r(t.offset_px[1] if t else None)]
             + [r(cues.get(c)) for c in CUE_FIELDS]
             + [r(pose.height_m if pose else None), r(pose.tilt_down_deg if pose else None),
-               int(cmd.valid) if cmd else "", r(cmd.yaw_rate_dps if cmd else None),
-               r(cmd.pitch_rate_dps if cmd else None), r(cmd.forward_mps if cmd else None),
-               r(cmd.climb_mps if cmd else None)])
+               int(cmd.valid), r(cmd.yaw_rate_dps), r(cmd.pitch_rate_dps), r(cmd.forward_mps), r(cmd.climb_mps)])
 
 
 def open_udp(spec: str):
@@ -204,9 +205,9 @@ class Outputs:
             self.csv.writerow(CSV_FIELDS)
         self.udp = open_udp(a.udp) if a.udp else None
 
-    def emit(self, res, cmd=None, pose=None, gres=None, photo=None) -> None:
+    def emit(self, res, cmd, pose, gres=None) -> None:
         if self.json or self.udp:
-            line = result_json(res, cmd, gres, photo)
+            line = result_json(res, cmd, gres)
         if self.json:
             print(line, flush=True)
         if self.udp:
@@ -229,12 +230,11 @@ def make_flight_link(a):
         return None
     from ..flightlink import FlightLink
     if a.fly:
-        print("[facetrack] --fly: SENDING velocity/yaw commands to the flight controller (GUIDED mode only)",
-              file=sys.stderr)
+        log("--fly: SENDING velocity/yaw commands to the flight controller (GUIDED mode only)")
     return FlightLink(a.mavlink, mount_tilt_down_deg=a.mount_tilt, baud=a.mavlink_baud, fly=a.fly)
 
 
-def run_controller(ctl, res, now, link=None):
+def run_controller(ctl, res, now, link):
     """Command for this frame (and send it to the drone when --fly is on)."""
     cmd = ctl.update(res.target, res.target_distance_m, now, res.mode, res.search_dir)
     if link is not None:

@@ -91,12 +91,12 @@ class CameraPose:
 
 
 def pose_from_flight_controller(
-    height_m: Optional[float],
+    height_m: float,
     body_pitch_deg: float = 0.0,
     body_roll_deg: float = 0.0,
     mount_tilt_down_deg: float = 0.0,
     gimbal_pitch_deg: Optional[float] = None,
-) -> Optional[CameraPose]:
+) -> CameraPose:
     """Camera pose from flight-controller data.
 
     body_pitch_deg / body_roll_deg: MAVLink ATTITUDE (nose up +, right side down +).
@@ -104,8 +104,6 @@ def pose_from_flight_controller(
     gimbal_pitch_deg: earth-frame gimbal pitch (up +) when the camera is on a
     stabilised gimbal; then airframe attitude is ignored.
     """
-    if height_m is None:
-        return None
     if gimbal_pitch_deg is not None:
         return CameraPose(height_m, -gimbal_pitch_deg, 0.0)
     return CameraPose(height_m, mount_tilt_down_deg - body_pitch_deg, body_roll_deg)
@@ -199,10 +197,10 @@ def estimate_distances(
     landmarks: Dict[str, Point],
     person: Optional[BBox],
     cfg: DistanceConfig,
-    face_is_guess: bool = False,
 ) -> List[DistanceEstimate]:
+    """Method 1: every body-size cue that works.  face: None if its box wasn't really measured."""
     out: List[DistanceEstimate] = []
-    if face is not None and not face_is_guess:
+    if face is not None:
         cx, cy = face.center
         if face.w >= cfg.min_px:
             d = angular_size_distance(cfg.face_width_m, cam.angle_between((face.x, cy), (face.x2, cy)))

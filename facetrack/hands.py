@@ -11,35 +11,29 @@ from __future__ import annotations
 import atexit
 import os
 import time
-from typing import List, Optional, Sequence
+from typing import List, Optional
 
 import cv2
 
+from .detectors import shrink
 from .draw import draw_gestures
-from .gestures import GestureTracker, Hand
-from .types import BBox
+from .gestures import GestureResult, GestureTracker, Hand
+from .models import GESTURES, find_model
+from .pipeline import FaceTrackPipeline
 
-DEFAULT_MODEL_DIR = os.path.join(os.path.expanduser("~"), ".cache", "facetrack")
-GESTURE_FILE = "gesture_recognizer.task"
 VIDEO_FPS = 20
 # Hands further than about 1.5 m are too small for the model in the whole picture, so it takes
 # turns between that and a square this many face widths wide around each person.
 ZOOM_FACES = 8
-
-GESTURE_URL = ("https://storage.googleapis.com/mediapipe-models/gesture_recognizer/"
-               "gesture_recognizer/float16/latest/gesture_recognizer.task")
 
 
 class MediaPipeHands:
     def __init__(self, model_path: Optional[str] = None):
         import mediapipe as mp
         from mediapipe.tasks.python import BaseOptions, vision
-        model_path = model_path or os.path.join(DEFAULT_MODEL_DIR, GESTURE_FILE)
-        if not os.path.exists(model_path):
-            raise FileNotFoundError(f"gesture model not found at {model_path}; run the download_models tool")
         self.mp = mp
         opts = vision.GestureRecognizerOptions(
-            base_options=BaseOptions(model_asset_path=model_path),
+            base_options=BaseOptions(model_asset_path=find_model(GESTURES, model_path)),
             running_mode=vision.RunningMode.VIDEO, num_hands=2)
         self.rec = vision.GestureRecognizer.create_from_options(opts)
         self._last_ms = -1
@@ -71,10 +65,11 @@ def try_make_hands(model_path: Optional[str] = None, log=print) -> Optional[Medi
 
 
 class GestureEngine:
-    """Hands -> gestures -> photos and videos, shared by the laptop app and the ROS 2 node."""
+    """Hands -> gestures -> mode changes, photos and videos, for the laptop app and the ROS 2 node."""
 
-    def __init__(self, hands: MediaPipeHands, photo_dir: str = "~/facetrack_photos", detect_width: int = 640):
+    def __init__(self, hands: MediaPipeHands, photo_dir: str, log, detect_width: int = 640):
         self.hands = hands
+        self.log = log
         self.tracker = GestureTracker()
         self.photo_dir = os.path.expanduser(photo_dir)
         self.detect_width = detect_width
@@ -86,7 +81,7 @@ class GestureEngine:
         self._video_t0, self._video_n = 0.0, 0
         atexit.register(self.stop_video)   # a video that is never closed can't be played
 
-    def _find_hands(self, img, t: float, people: Sequence[BBox]) -> List[Hand]:
+    def _find_hands(self, img, t: float, people) -> List[Hand]:
         h, w = img.shape[:2]
         x0 = y0 = 0
         self._view %= len(people) + 1
@@ -96,10 +91,7 @@ class GestureEngine:
             if side < 0.8 * w:   # else they are near enough for the whole picture
                 x0, y0 = max(0, int(cx - side / 2)), max(0, int(cy - side / 2))
                 img = img[y0:int(cy + side / 2), x0:int(cx + side / 2)]
-        k = 1.0
-        if self.detect_width and img.shape[1] > self.detect_width:
-            k = img.shape[1] / self.detect_width
-            img = cv2.resize(img, (self.detect_width, int(round(img.shape[0] / k))), interpolation=cv2.INTER_AREA)
+        img, k = shrink(img, self.detect_width)
         hands = self.hands(img, t)
         for hd in hands:
             hd.landmarks = [(x * k + x0, y * k + y0) for x, y in hd.landmarks]
@@ -113,21 +105,24 @@ class GestureEngine:
 
     def _say(self, t: float, msg: str) -> None:
         self._msg_until, self._msg = t + 2.0, msg
+        self.log(msg)
 
-    def step(self, img_bgr, t: float, allow, people: Sequence[BBox] = ()):
-        """Returns (GestureResult, saved photo path or None).  img_bgr is the raw frame (photos
-        and videos are saved without any overlay).  allow: gestures that count right now (see
-        FaceTrackPipeline.gestures_allowed).  people: faces to look for hands around."""
+    def step(self, img_bgr, t: float, pipe: FaceTrackPipeline) -> GestureResult:
+        """Find the gestures in this frame and act on them; call it before pipe.process().
+        img_bgr is the raw frame (photos and videos are saved without any overlay)."""
         h, w = img_bgr.shape[:2]
-        g = self.tracker.update(self._find_hands(img_bgr, t, people), (w, h), t, allow)
+        g = self.tracker.update(self._find_hands(img_bgr, t, pipe.hand_owners()), (w, h), t,
+                                pipe.gestures_allowed())
         if not g.active:
             self._view += 1   # nothing here: try the next view
-        path = None
+        msg = pipe.on_gesture(g.fired, g.fired_px)
+        if msg:
+            self.log(msg)
         if g.fired == "photo":
-            path = self._path("photo", "jpg")
-            cv2.imwrite(path, img_bgr)
+            g.photo = self._path("photo", "jpg")
+            cv2.imwrite(g.photo, img_bgr)
             self._flash_until = t + 0.25
-            self._say(t, f"photo saved: {path}")
+            self._say(t, f"photo saved: {g.photo}")
         elif g.fired == "video":
             if self._writer is None:
                 self._start_video(t, (w, h))
@@ -142,7 +137,7 @@ class GestureEngine:
                 self._writer.write(img_bgr)
                 self._video_n += 1
         g.video = self._video
-        return g, path
+        return g
 
     def _start_video(self, t: float, size) -> None:
         path = self._path("video", "mp4")

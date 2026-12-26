@@ -9,17 +9,15 @@ Without them follow mode uses clothes colours alone.
 from __future__ import annotations
 
 import math
-import os
-from typing import Optional, Tuple
+from functools import cached_property
+from typing import List, Optional, Tuple
 
 import cv2
 import numpy as np
 
-from .hands import DEFAULT_MODEL_DIR
-
-SFACE_FILE = "face_recognition_sface_2021dec.onnx"
-SFACE_URL = ("https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/"
-             "face_recognition_sface/" + SFACE_FILE)
+from .appearance import add_signatures
+from .models import SFACE, find_model
+from .types import Detection
 
 POINTS = ("right_eye", "left_eye", "nose", "mouth_right", "mouth_left")   # the order SFace expects
 MIN_EYE_PX = 10.0   # eyes closer together than this: too few pixels to tell people apart
@@ -38,27 +36,24 @@ def clear_view(lm: dict) -> bool:
 
 
 class FaceId:
-    """``on(frame)`` gives the pipeline a function: landmarks -> face signature, or None if the
-    face can't be judged.  The model is loaded the first time it is needed."""
+    """What follow mode recognises its person by, for each frame."""
 
     def __init__(self, log=print):
         self.log = log
-        self.net = None
-        self.tried = False
 
-    def _load(self) -> None:
-        self.tried = True
-        path = os.path.join(DEFAULT_MODEL_DIR, SFACE_FILE)
+    @cached_property
+    def net(self):
+        """The model, loaded the first time it is needed (None if it can't be)."""
         try:
-            if not os.path.exists(path):
-                raise FileNotFoundError(f"{path} not found, run the download_models tool")
-            self.net = cv2.FaceRecognizerSF.create(path, "")
+            return cv2.FaceRecognizerSF.create(find_model(SFACE), "")
         except (FileNotFoundError, AttributeError, cv2.error) as e:
             self.log(f"face recognition off, follow mode uses clothes colours only ({e})")
+            return None
 
-    def on(self, img_bgr):
-        if not self.tried:
-            self._load()
+    def on(self, img_bgr, detections: List[Detection]):
+        """Adds the clothes colours to the detections.  Returns a function for the pipeline:
+        landmarks -> face signature, or None if the face can't be judged (None without the model)."""
+        add_signatures(img_bgr, detections)
         if self.net is None:
             return None
         return lambda landmarks: self.signature(img_bgr, landmarks)

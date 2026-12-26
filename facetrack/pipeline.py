@@ -88,7 +88,7 @@ class _Candidate:
     person: Optional[BBox]
     derived: bool          # face box guessed from a body box (no face measurement)
     from_landmarks: bool   # face box built from pose keypoints
-    appearance: Optional[tuple] = None
+    appearance: Optional[tuple]
 
 
 def _face_from_landmarks(lm: Dict[str, Point]) -> Optional[BBox]:
@@ -125,9 +125,6 @@ class FaceTrackPipeline:
         self.last: Optional[FrameResult] = None
         self._counts: List[tuple] = []    # (time, number of faces) over the last second
         self._last_yaw = 0.0
-
-    def set_camera(self, camera: CameraModel) -> None:
-        self.camera = camera
 
     # --------------------------------------------------------------- helpers
     def _candidates(self, detections: List[Detection]) -> List[_Candidate]:
@@ -167,48 +164,43 @@ class FaceTrackPipeline:
         self.locked_id = best.track_id
         return best
 
-    def _select_follow(self, faces: List[FaceResult], apps: Dict[int, Optional[tuple]], t: float,
+    def _select_follow(self, faces: List[FaceResult], t: float,
                        face_sig: Optional[FaceSig]) -> Optional[FaceResult]:
         """follow: the first person seen, and nobody else.  Their face is learned while they are
         followed and re-checked every second.  After a loss a face match takes them back; clothes
         colours only decide about people whose face can't be judged (too small, side view, no model)."""
-        if self.locked_id is None and not self.follow_lost:
-            if not faces:
-                return None
-            best = max(faces, key=lambda f: f.bbox.area)
-            self.locked_id = best.track_id
-            self.recognised_by = ""
+        if self.locked_id is None and not self.follow_lost and self._select_any(faces) is None:
+            return None   # nobody seen yet
         for f in faces:
             if f.track_id == self.locked_id:
                 if self.follow_lost:
                     self.follow_lost, self._next_check = False, t   # back after a gap: check now
-                if self._still_them(f, apps.get(f.track_id), t, face_sig):
+                if self._still_them(f, t, face_sig):
                     return f
                 self._votes = {f.track_id: 0}   # a stranger: their clothes don't count any more
                 self.locked_id = None
         # lost
         if not self.follow_lost:
             self.follow_lost, self._next_check = True, t
-        f = self._find_again(faces, apps, t, face_sig)
+        f = self._find_again(faces, t, face_sig)
         if f is not None:
             self.locked_id, self.follow_lost = f.track_id, False
             self._doubt, self._votes = 0, {}
         return f
 
-    def _still_them(self, f: FaceResult, clothes: Optional[tuple], t: float,
-                    face_sig: Optional[FaceSig]) -> bool:
+    def _still_them(self, f: FaceResult, t: float, face_sig: Optional[FaceSig]) -> bool:
         """Learn the followed person's face and clothes; False once the face is someone else's
         (the tracker can jump to another person when two people cross)."""
         cfg = self.cfg
         if face_sig is None:
-            self._learn_clothes(clothes)
+            self._learn_clothes(f.appearance)
             return True
         if t < self._next_check:
             return True
         sig = face_sig(f.landmarks)
         if sig is None:                 # can't judge this view: try again on the next frame
             if not self.lock_faces:
-                self._learn_clothes(clothes)
+                self._learn_clothes(f.appearance)
             return True
         sim = self._face_similarity(sig)
         if len(self.lock_faces) < 3:    # just locked: learn a few views straight away
@@ -221,10 +213,10 @@ class FaceTrackPipeline:
             self.lock_faces.append(sig)
         self._doubt = 0
         self._next_check = t + (0.2 if len(self.lock_faces) < 3 else 1.0)
-        self._learn_clothes(clothes)
+        self._learn_clothes(f.appearance)
         return True
 
-    def _find_again(self, faces: List[FaceResult], apps: Dict[int, Optional[tuple]], t: float,
+    def _find_again(self, faces: List[FaceResult], t: float,
                     face_sig: Optional[FaceSig]) -> Optional[FaceResult]:
         by_clothes = faces
         if self.lock_faces and face_sig is not None:
@@ -232,14 +224,13 @@ class FaceTrackPipeline:
                 return None
             by_clothes = []
             # The model is slow on a Pi: judge one face per frame, taking turns.
-            for f in sorted(faces, key=lambda f: self._turn.get(f.track_id, 0)):
+            for f in sorted(faces, key=lambda f: self._judged.get(f.track_id, -math.inf)):
                 sig = face_sig(f.landmarks)
                 if sig is None:
                     if f.track_id not in self._votes:
                         by_clothes.append(f)
                     continue
-                self._turns += 1
-                self._turn[f.track_id] = self._turns
+                self._judged[f.track_id] = t
                 if self._face_similarity(sig) < self.cfg.face_similarity:
                     self._votes[f.track_id] = 0
                     if all(g.track_id in self._votes for g in faces):   # only strangers here: slow down
@@ -256,7 +247,7 @@ class FaceTrackPipeline:
             return None
         if self.lock_sig is None:
             return faces[0] if len(faces) == 1 else None
-        sim, f = max(((appearance_similarity(self.lock_sig, apps.get(f.track_id)), f) for f in by_clothes),
+        sim, f = max(((appearance_similarity(self.lock_sig, f.appearance), f) for f in by_clothes),
                      key=lambda x: x[0])
         if sim < self.cfg.reacquire_similarity:
             return None
@@ -285,8 +276,7 @@ class FaceTrackPipeline:
         self._next_check = -math.inf             # when to look at faces again
         self._doubt = 0                          # grows while the followed face doesn't match, 0 on a match
         self._votes: Dict[int, int] = {}         # while lost: track id -> face matches in a row
-        self._turn: Dict[int, int] = {}          # while lost: track id -> when its face was last judged
-        self._turns = 0
+        self._judged: Dict[int, float] = {}      # while lost: track id -> when its face was last judged
 
     def set_mode(self, mode: str) -> None:
         check_mode(mode)
@@ -343,15 +333,11 @@ class FaceTrackPipeline:
         pose = pose if pose is not None else cfg.default_pose
         matched = self.tracker.update(self._candidates(detections))
         faces: List[FaceResult] = []
-        apps: Dict[int, Optional[tuple]] = {}
         for track, cand in matched:
-            apps[track.id] = cand.appearance
             box = track.bbox  # smoothed
             aim = aim_at(cam, box.center)
             size_ests = estimate_distances(
-                cam, None if cand.from_landmarks else box, cand.landmarks, cand.person,
-                cfg.distance, face_is_guess=cand.derived,
-            )
+                cam, None if cand.derived or cand.from_landmarks else box, cand.landmarks, cand.person, cfg.distance)
             ground_est, ground_m = ground_plane_distance(cam, pose, box.center, cand.person, cfg.distance)
             range_est = rangefinder_distance(aim, rangefinder_m, cfg.distance)
             sm = self.tracker.smooth_distance
@@ -365,6 +351,7 @@ class FaceTrackPipeline:
                 distance_m=dist, distance_size_m=d_size, distance_ground_m=d_ground,
                 distance_range_m=range_est.distance_m if range_est else None, ground_distance_m=ground_m,
                 derived_from_person=cand.derived, person_bbox=cand.person, landmarks=cand.landmarks,
+                appearance=cand.appearance,
             ))
         faces.sort(key=lambda f: f.track_id)
         self._counts = [c for c in self._counts if 0 <= timestamp - c[0] < 1.0] + [(timestamp, len(faces))]
@@ -385,7 +372,7 @@ class FaceTrackPipeline:
                 target, kind, tdist, tbox = group.aim, "group", group.distance_m, group.bbox
                 tsize, tground = _mean(f.distance_size_m for f in faces), _mean(f.distance_ground_m for f in faces)
         else:
-            sel = self._select_follow(faces, apps, timestamp, face_sig) if mode == "follow" else self._select_any(faces)
+            sel = self._select_follow(faces, timestamp, face_sig) if mode == "follow" else self._select_any(faces)
             if sel is not None:
                 target, kind, tbox = sel.aim, f"face:{sel.track_id}", sel.bbox
                 tdist, tsize, tground = sel.distance_m, sel.distance_size_m, sel.distance_ground_m

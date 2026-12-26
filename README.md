@@ -29,7 +29,7 @@ A Python library and ESP32 firmware that turn face and body boxes from any detec
 
 A detector, whichever one fits the hardware, gives boxes and, when it can, eye and foot positions. The core turns each pixel into a camera ray, so the yaw and pitch it reports are the exact rotations for a drone's yaw plus a camera tilt, not the small-angle shortcut that drifts at the edges of wide lenses. Distance comes from two methods that fail in different ways. Method 1 compares the angle a face, the eye spacing or a whole body spans with its average real size. Method 2 needs no size at all: it meets the ray through the person's feet with the ground, using the camera's height and tilt. Both are weighted by their uncertainty, fused and smoothed per person, and a P+D controller with a deadband and rate limits turns the aim into yaw-rate, pitch and speed commands.
 
-I kept the core pure Python with no dependencies and no camera, window or serial code. That makes the same code the webcam app, the Grove-over-USB app and a ROS 2 node of about 100 lines. For the drone I ported the core to one C++ header (`aimcore.h`) rather than run Python on the flight side, and tested it by compiling it with g++ and checking it against the Python core on the same inputs. The neural network runs on the Grove's Himax chip, which leaves the ESP32 only the geometry and the controller.
+I kept the core pure Python with no dependencies and no camera, window or serial code. That makes the same code the webcam app, the Grove-over-USB app and a ROS 2 node. For the drone I ported the core to one C++ header (`aimcore.h`) rather than run Python on the flight side, and tested it by compiling it with g++ and checking it against the Python core on the same inputs. The neural network runs on the Grove's Himax chip, which leaves the ESP32 only the geometry and the controller.
 
 ### How the numbers are computed
 
@@ -163,7 +163,7 @@ Webcams don't report their lens FOV to the computer, so no program can read it a
 ### Output (one JSON line per frame with `--json`)
 
 ```json
-{"t": 3.21, "n": 2, "target": "face:1", "yaw_deg": -4.1, "pitch_deg": 7.8,
+{"t": 3.21, "n": 2, "mode": "tripod", "target": "face:1", "yaw_deg": -4.1, "pitch_deg": 7.8,
  "direction": "left 4.1°, up 7.8°",
  "distance_m": 6.02, "method1_size_m": 6.3, "method2_ground_m": 5.9,
  "faces": [{"id": 1, "center": [512.0, 233.0], "offset_px": [-128.0, -127.0],
@@ -173,7 +173,8 @@ Webcams don't report their lens FOV to the computer, so no program can read it a
             "cues": {"ipd": 6.1, "face_width": 6.5, "face_height": 6.4, "body_height": 6.2, "ground_plane": 5.9},
             "guessed": false}, ...],
  "group": {"count": 2, "yaw_deg": 1.2, "pitch_deg": 6.9, "distance_m": 2.10},
- "cmd": {"valid": true, "yaw_rate_dps": -3.2, "pitch_rate_dps": 8.7, "forward_mps": 0.0}}
+ "cmd": {"valid": true, "yaw_rate_dps": -3.2, "pitch_rate_dps": 0.0, "forward_mps": 0.0,
+         "climb_mps": 0.17, "searching": false}}
 ```
 
 ### Easy formats for testing and flying
@@ -215,7 +216,7 @@ facetrack-grove --port /dev/ttyACM0 --model face --image     # COMx on Windows
 
 ### ROS 2
 
-`ros2/facetrack_ros` is a ROS 2 package with a webcam node, the facetrack node (image topic or Grove-over-USB input) and a launch file. It has been built and tested on ROS 2 Lyrical / Ubuntu 26.04. **Step-by-step guide: [docs/ROS2.md](docs/ROS2.md).**
+`ros2/facetrack_ros` is a ROS 2 package with a webcam node, the facetrack node (webcam, image topic or Grove-over-USB input) and a launch file. It has been built and tested on ROS 2 Lyrical / Ubuntu 26.04. **Step-by-step guide: [docs/ROS2.md](docs/ROS2.md).**
 
 ```bash
 cd ~/ros2_ws/src && git clone https://github.com/duckpop/facetrack.git && cd .. && colcon build --symlink-install
@@ -224,4 +225,4 @@ source install/setup.bash && ros2 launch facetrack_ros facetrack.launch.py
 
 ## Built with
 
-Python, OpenCV, NumPy, C++ on the ESP32 (Arduino), Grove Vision AI V2 (SSCMA), MAVLink, ArduPilot, ROS 2, MediaPipe, pytest
+Python, OpenCV, NumPy, C++ on the ESP32 (Arduino), Grove Vision AI V2 (SSCMA), MAVLink, ArduPilot, ROS 2, MediaPipe

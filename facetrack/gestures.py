@@ -8,7 +8,7 @@
 * thumbs up: follow the person who shows it.
 * two fingers: index and middle straight (victory sign) -> start or stop a video.
 
-All but pointing must be held for ``hold_s`` seconds, and fire once until the hand changes.
+All but pointing must be held for ``HOLD_S`` seconds, and fire once until the hand changes.
 
 Landmark indices: 0 wrist; thumb 1-4; index 5 (knuckle) 6 7 8 (tip);
 middle 9-12; ring 13-16; pinky 17-20.  Coordinates in pixels.
@@ -25,7 +25,7 @@ from .types import Point
 # held gesture -> what it does, most important first (a fist beats everything else in view)
 HOLD = {"fist": "fist", "thumbs_up": "follow", "two_fingers": "video", "open_palm": "photo"}
 
-FINGERS = {"index": (5, 6, 7, 8), "middle": (9, 10, 11, 12), "ring": (13, 14, 15, 16), "pinky": (17, 18, 19, 20)}
+FINGERS = ((5, 6, 7, 8), (9, 10, 11, 12), (13, 14, 15, 16), (17, 18, 19, 20))   # index, middle, ring, pinky
 
 
 @dataclass
@@ -34,13 +34,11 @@ class Hand:
     label: str = ""                 # model's gesture label, e.g. "Open_Palm", "Pointing_Up", "None"
 
 
-@dataclass
-class GestureConfig:
-    hold_s: float = 0.6             # a gesture must be held this long to count
-    grace_s: float = 0.3            # a held gesture may vanish this long (missed frames) without starting over
-    cooldown_s: float = 3.0         # minimum time between photos, and between video starts/stops
-    point_frames: int = 3           # pointing must be seen this many frames in a row
-    smooth: float = 0.5             # EMA for the fingertip position (1 = none)
+HOLD_S = 0.6         # a gesture must be held this long to count
+GRACE_S = 0.3        # a held gesture may vanish this long (missed frames) without starting over
+COOLDOWN_S = 3.0     # minimum time between photos, and between video starts/stops
+POINT_FRAMES = 3     # pointing must be seen this many frames in a row
+SMOOTH = 0.5         # EMA for the fingertip position (1 = none)
 
 
 @dataclass
@@ -53,13 +51,14 @@ class GestureResult:
     holding: str = ""                                    # the same names while a gesture is being held ...
     progress: float = 0.0                                # ... and how far along it is, 0..1
     active: bool = False                                 # a gesture that counts in this mode is in view
+    photo: Optional[str] = None                          # path of the photo just taken, if any
     video: Optional[str] = None                          # path of the video being recorded, if any
 
 
-def finger_extended(lm: Sequence[Point], finger: str) -> bool:
+def finger_extended(lm: Sequence[Point], finger: Sequence[int]) -> bool:
     """Straight finger: tip far from the wrist compared with the middle joint, and the
     joints roughly in a line."""
-    mcp, pip, dip, tip = (lm[i] for i in FINGERS[finger])
+    mcp, pip, dip, tip = (lm[i] for i in finger)
     wrist = lm[0]
     if dist(wrist, tip) < dist(wrist, pip) * 1.15:
         return False
@@ -67,8 +66,8 @@ def finger_extended(lm: Sequence[Point], finger: str) -> bool:
     return seg > 0 and dist(mcp, tip) / seg > 0.85
 
 
-def finger_curled(lm: Sequence[Point], finger: str) -> bool:
-    mcp, pip, dip, tip = (lm[i] for i in FINGERS[finger])
+def finger_curled(lm: Sequence[Point], finger: Sequence[int]) -> bool:
+    mcp, pip, dip, tip = (lm[i] for i in finger)
     return dist(lm[0], tip) < dist(lm[0], pip) * 1.05 or dist(mcp, tip) < dist(mcp, pip) * 1.2
 
 
@@ -76,14 +75,13 @@ def classify(hand: Hand) -> str:
     lm = hand.landmarks
     if len(lm) < 21:
         return ""
-    if hand.label == "Open_Palm" or all(finger_extended(lm, f) for f in FINGERS):
+    up = [finger_extended(lm, f) for f in FINGERS]
+    curled = [finger_curled(lm, f) for f in FINGERS]
+    if hand.label == "Open_Palm" or all(up):
         return "open_palm"
-    if finger_extended(lm, "index") and all(finger_curled(lm, f) for f in ("middle", "ring", "pinky")):
+    if hand.label == "Pointing_Up" or (up[0] and all(curled[1:])):
         return "point"
-    if hand.label == "Pointing_Up":
-        return "point"
-    if hand.label == "Victory" or (all(finger_extended(lm, f) for f in ("index", "middle"))
-                                   and all(finger_curled(lm, f) for f in ("ring", "pinky"))):
+    if hand.label == "Victory" or (all(up[:2]) and all(curled[2:])):
         return "two_fingers"
     # These two change how the drone moves, so only the model's label counts, not a guess from the joints.
     if hand.label == "Thumb_Up":
@@ -94,31 +92,27 @@ def classify(hand: Hand) -> str:
 
 
 class GestureTracker:
-    def __init__(self, cfg: Optional[GestureConfig] = None):
-        self.cfg = cfg or GestureConfig()
+    def __init__(self):
         self._point_count = 0
         self._spot: Optional[Point] = None
         self._since: Dict[str, float] = {}    # action -> when its gesture was first held
         self._seen: Dict[str, float] = {}     # action -> when its gesture was last in view
-        self._done: Dict[str, bool] = {}      # action -> already fired, the hand must change first
         self._last: Dict[str, float] = {}     # action -> when it last fired
 
-    def update(self, hands: List[Hand], size: Tuple[int, int], t: float,
-               allow: Sequence[str] = ("point", "photo")) -> GestureResult:
+    def update(self, hands: List[Hand], size: Tuple[int, int], t: float, allow: Sequence[str]) -> GestureResult:
         """allow: which of "point", "fist", "follow", "video", "photo" are active (see pipeline.MODE_GESTURES)."""
-        cfg, (w, h) = self.cfg, size
+        w, h = size
         res = GestureResult(hands=hands, gestures=[classify(hd) for hd in hands])
 
         # ---- pointing (first pointing hand wins)
         hand = next((hd for hd, g in zip(hands, res.gestures) if g == "point"), None) if "point" in allow else None
         self._point_count = self._point_count + 1 if hand else 0
         res.active = hand is not None
-        if hand and self._point_count >= cfg.point_frames:
+        if hand and self._point_count >= POINT_FRAMES:
             tip = hand.landmarks[8]
             tip = (min(max(tip[0], 0.0), w - 1.0), min(max(tip[1], 0.0), h - 1.0))
-            a = cfg.smooth
-            self._spot = tip if self._spot is None else (a * tip[0] + (1 - a) * self._spot[0],
-                                                         a * tip[1] + (1 - a) * self._spot[1])
+            self._spot = tip if self._spot is None else (SMOOTH * tip[0] + (1 - SMOOTH) * self._spot[0],
+                                                         SMOOTH * tip[1] + (1 - SMOOTH) * self._spot[1])
         else:
             self._spot = None
         res.finger_px = self._spot
@@ -126,20 +120,18 @@ class GestureTracker:
         # ---- held gestures
         for gesture, action in HOLD.items():
             if action not in allow or gesture not in res.gestures:
-                if action not in allow or t - self._seen.get(action, -1e9) > cfg.grace_s:
+                if action not in allow or t - self._seen.get(action, -1e9) > GRACE_S:
                     self._since.pop(action, None)
-                    self._done.pop(action, None)
                 continue
             res.active = True
             self._seen[action] = t
-            held = t - self._since.setdefault(action, t)
-            if res.holding or self._done.get(action):
+            since, last = self._since.setdefault(action, t), self._last.get(action, -1e9)
+            if res.holding or last >= since:   # already fired: the hand must change first
                 continue
             res.holding = action
-            res.progress = min(1.0, held / cfg.hold_s) if cfg.hold_s > 0 else 1.0
-            wait = cfg.cooldown_s if action in ("photo", "video") else 0.0
-            if held >= cfg.hold_s and t - self._last.get(action, -1e9) >= wait:
+            res.progress = min(1.0, (t - since) / HOLD_S)
+            wait = COOLDOWN_S if action in ("photo", "video") else 0.0
+            if t - since >= HOLD_S and t - last >= wait:
                 res.fired, res.fired_px = action, hands[res.gestures.index(gesture)].landmarks[9]
-                self._done[action] = True
                 self._last[action] = t
         return res

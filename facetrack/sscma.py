@@ -25,6 +25,7 @@ from .types import BBox, Detection
 
 # COCO-17 keypoint order used by the YOLOv8-pose style models on SenseCraft.
 COCO17 = {0: "nose", 1: "left_eye", 2: "right_eye", 3: "left_ear", 4: "right_ear"}
+MIN_KP_SCORE = 30   # out of 100
 
 # What the Grove runs -> (target id -> label, label for every other id), for parse_invoke.
 LABELS = {
@@ -35,34 +36,27 @@ LABELS = {
 }
 
 
-def parse_invoke(
-    msg: dict,
-    labels: Optional[Dict[int, str]] = None,
-    default_label: str = "face",
-    min_kp_score: float = 0.3,
-) -> Tuple[List[Detection], Optional[Tuple[int, int]]]:
-    """Turn one INVOKE event (already json-decoded) into Detections.
-
-    labels: target id -> "face" / "person" / anything else (ignored by the
-    pipeline).  With a single-class face model leave it None.
-    """
+def parse_invoke(msg: dict, labels: Dict[int, str],
+                 default_label: str) -> Tuple[List[Detection], Optional[Tuple[int, int]]]:
+    """One INVOKE event (already json-decoded) -> (Detections, model input size if it was sent).
+    labels, default_label: see LABELS."""
     data = msg.get("data", {})
-    labels = labels or {}
     dets: List[Detection] = []
+
+    def add(box, default, landmarks):
+        x, y, w, h, score, target = (list(box) + [0] * 6)[:6]
+        dets.append(Detection(BBox.from_center(x, y, w, h), score / 100.0, labels.get(int(target), default), landmarks))
+
     for b in data.get("boxes", []) or []:
-        x, y, w, h, score, target = (list(b) + [0] * 6)[:6]
-        dets.append(Detection(BBox.from_center(x, y, w, h), score / 100.0,
-                              labels.get(int(target), default_label)))
+        add(b, default_label, {})
     for kp in data.get("keypoints", []) or []:
         box, pts = kp[0], kp[1] if len(kp) > 1 else []
-        x, y, w, h, score, target = (list(box) + [0] * 6)[:6]
         lm = {}
         for i, p in enumerate(pts):
             name = COCO17.get(i)
-            if name and len(p) >= 3 and p[2] / 100.0 >= min_kp_score:
+            if name and len(p) >= 3 and p[2] >= MIN_KP_SCORE:
                 lm[name] = (float(p[0]), float(p[1]))
-        dets.append(Detection(BBox.from_center(x, y, w, h), score / 100.0,
-                              labels.get(int(target), "person"), lm))
+        add(box, "person", lm)
     res = data.get("resolution")
     return dets, (int(res[0]), int(res[1])) if res else None
 
@@ -94,12 +88,12 @@ def iter_json_objects(buf: str):
                     pass
 
 
-class SSCMASerial:  # pragma: no cover - needs hardware
+class SSCMASerial:
     """Minimal USB-serial client for a Grove Vision AI V2 plugged into a laptop."""
 
-    def __init__(self, port: str, baud: int = 921600, timeout: float = 0.05):
+    def __init__(self, port: str, baud: int = 921600):
         import serial  # pyserial
-        self.ser = serial.Serial(port, baud, timeout=timeout)
+        self.ser = serial.Serial(port, baud, timeout=0.05)
         self.buf = ""
 
     def send(self, cmd: str) -> None:
