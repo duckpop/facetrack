@@ -189,12 +189,17 @@ class FaceTrackPipeline:
         return f
 
     def _still_them(self, f: FaceResult, t: float, face_sig: Optional[FaceSig]) -> bool:
-        """Learn the followed person's face and clothes; False once the face is someone else's
+        """Learn the followed person's face and clothes; False once they are someone else's
         (the tracker can jump to another person when two people cross)."""
         cfg = self.cfg
-        if face_sig is None:
-            self._learn_clothes(f.appearance)
-            return True
+        if face_sig is None:   # clothes only
+            if (self.lock_sig is None or f.appearance is None
+                    or appearance_similarity(self.lock_sig, f.appearance) >= cfg.reacquire_similarity):
+                self._doubt = 0
+                self._learn_clothes(f.appearance)
+            else:              # other clothes: learn nothing, and let go if it lasts
+                self._doubt += 1
+            return self._doubt < 8
         if t < self._next_check:
             return True
         sig = face_sig(f.landmarks)
