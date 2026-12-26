@@ -24,15 +24,15 @@ from .types import BBox, Detection, FaceResult, FrameResult, GroupResult, Point
 # The three flight modes:
 #   follow  lock onto the first person seen and only ever follow them (recognised again by
 #           their face and clothes after being lost); the drone moves to keep its distance and turns
-#           to search when they are gone.  Hand gestures: only a fist, to stop.
+#           to search when they are gone.  Hand gestures: only a fist.
 #   tripod  one person, whoever is there; the drone only turns and goes up/down.  Hand
 #           gestures: pointing adds the fingertip as a target point, open palm takes a photo.
 #   group   centre the box around everyone; turn and up/down only.  Open palm takes a photo.
-# In tripod and group a fist stops the drone too, thumbs up switches to follow, and two fingers
-# start or stop a video.
+# A fist switches to tripod with one person in view, to group with more.  In tripod
+# and group thumbs up switches to follow, and two fingers start or stop a video.
 MODES = ("follow", "tripod", "group")
-MODE_GESTURES = {"follow": ("stop",), "tripod": ("point", "photo", "stop", "go", "video"),
-                 "group": ("photo", "stop", "go", "video")}
+MODE_GESTURES = {"follow": ("fist",), "tripod": ("point", "photo", "fist", "follow", "video"),
+                 "group": ("photo", "fist", "follow", "video")}
 
 
 def check_mode(mode: str) -> None:
@@ -122,8 +122,8 @@ class FaceTrackPipeline:
         self.cfg = cfg or PipelineConfig()
         self.tracker = Tracker(self.cfg.tracker)
         self.reset_lock()
-        self.stopped = False              # a fist was shown: hover until thumbs up or a mode change
         self.last: Optional[FrameResult] = None
+        self._counts: List[tuple] = []    # (time, number of faces) over the last second
         self._last_yaw = 0.0
 
     def set_camera(self, camera: CameraModel) -> None:
@@ -289,18 +289,14 @@ class FaceTrackPipeline:
         self._turns = 0
 
     def set_mode(self, mode: str) -> None:
-        """Also ends a stop.  Setting follow again while following keeps the same person."""
         check_mode(mode)
-        self.stopped = False
-        if mode != self.cfg.mode:
-            self.cfg.mode = mode
-            self.reset_lock()
+        self.cfg.mode = mode
+        self.reset_lock()
 
     # -------------------------------------------------------------- gestures
     def gestures_allowed(self):
-        """Hand gestures that count right now.  Once stopped, follow mode also takes thumbs up
-        (go on) and two fingers (video)."""
-        return MODE_GESTURES[self.cfg.mode] + (("go", "video") if self.stopped and self.cfg.mode == "follow" else ())
+        """Hand gestures that count in the current mode."""
+        return MODE_GESTURES[self.cfg.mode]
 
     def hand_owners(self) -> List[BBox]:
         """Faces to look for hands around: the followed person, or everyone in the other modes."""
@@ -311,18 +307,22 @@ class FaceTrackPipeline:
         return [f.bbox for f in self.last.faces]
 
     def on_gesture(self, action: str, hand_px: Point) -> Optional[str]:
-        """Act on "stop" or "go" (thumbs up).  Returns a message when something changed."""
-        if action == "stop" and not self.stopped:
-            self.stopped = True
-            return "fist: stopped (thumbs up to follow, or pick a mode)"
-        if action == "go":
-            started = self.cfg.mode != "follow"
-            self.set_mode("follow")
-            if started and self.last is not None and self.last.faces:   # follow whoever owns the hand
-                self.locked_id = min(self.last.faces, key=lambda f: math.dist(f.bbox.center, hand_px)
-                                     / max(f.bbox.w, 1.0)).track_id
-            return "thumbs up: following"
-        return None
+        """Act on "fist" (tripod with one person in view, group with more) or "follow" (thumbs
+        up).  Returns a message when the mode changed."""
+        if action not in ("fist", "follow"):
+            return None
+        mode = action
+        if action == "fist":   # the usual number of people over the last second: ignores a flickering face
+            seen = sorted(n for _, n in self._counts)
+            mode = "group" if seen and seen[len(seen) // 2] > 1 else "tripod"
+        if mode == self.cfg.mode:
+            return None
+        person = self.locked_id if self.cfg.mode == "follow" else None
+        if person is None and self.last is not None and self.last.faces:   # whoever owns the hand
+            person = min(self.last.faces, key=lambda f: math.dist(f.bbox.center, hand_px) / max(f.bbox.w, 1.0)).track_id
+        self.set_mode(mode)
+        self.locked_id = person
+        return f"{'fist' if action == 'fist' else 'thumbs up'}: {mode} mode"
 
     # ------------------------------------------------------------------ main
     def process(
@@ -367,6 +367,7 @@ class FaceTrackPipeline:
                 derived_from_person=cand.derived, person_bbox=cand.person, landmarks=cand.landmarks,
             ))
         faces.sort(key=lambda f: f.track_id)
+        self._counts = [c for c in self._counts if 0 <= timestamp - c[0] < 1.0] + [(timestamp, len(faces))]
 
         group = None
         if faces:
@@ -398,6 +399,6 @@ class FaceTrackPipeline:
                 kind = "lost"
                 search = 1 if self._last_yaw >= 0 else -1   # turn the way they were last seen
         self.last = FrameResult(timestamp, faces, group, target, kind, tdist, tsize, tground,
-                                finger, mode, tbox, search, sel, self.stopped,
+                                finger, mode, tbox, search, sel,
                                 self.recognised_by if mode == "follow" and sel is not None else "")
         return self.last

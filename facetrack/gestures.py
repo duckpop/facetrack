@@ -4,8 +4,8 @@
              becomes an extra target point: in tripod mode the camera centres
              the box around the person *and* the fingertip (see pipeline.py).
 * open palm: all four fingers straight (or the model's "Open_Palm" label) -> take a photo.
-* fist:      held upright -> stop: the drone hovers until told to go on.
-* thumbs up: start following the person who shows it (or go on after a stop).
+* fist:      held upright -> tripod mode, or group mode when several people are in view.
+* thumbs up: follow the person who shows it.
 * two fingers: index and middle straight (victory sign) -> start or stop a video.
 
 All but pointing must be held for ``hold_s`` seconds, and fire once until the hand changes.
@@ -23,7 +23,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 from .types import Point
 
 # held gesture -> what it does, most important first (a fist beats everything else in view)
-HOLD = {"fist": "stop", "thumbs_up": "go", "two_fingers": "video", "open_palm": "photo"}
+HOLD = {"fist": "fist", "thumbs_up": "follow", "two_fingers": "video", "open_palm": "photo"}
 
 FINGERS = {"index": (5, 6, 7, 8), "middle": (9, 10, 11, 12), "ring": (13, 14, 15, 16), "pinky": (17, 18, 19, 20)}
 
@@ -48,7 +48,7 @@ class GestureResult:
     hands: List[Hand] = field(default_factory=list)
     gestures: List[str] = field(default_factory=list)   # per hand: "point", one of HOLD, or ""
     finger_px: Optional[Point] = None                    # smoothed tip of the pointing index finger, if any
-    fired: str = ""                                      # "stop", "go", "video" or "photo" on the frame it happens
+    fired: str = ""                                      # "fist", "follow", "video" or "photo" on the frame it happens
     fired_px: Optional[Point] = None                     # where the hand that did it is
     holding: str = ""                                    # the same names while a gesture is being held ...
     progress: float = 0.0                                # ... and how far along it is, 0..1
@@ -85,7 +85,7 @@ def classify(hand: Hand) -> str:
     if hand.label == "Victory" or (all(finger_extended(lm, f) for f in ("index", "middle"))
                                    and all(finger_curled(lm, f) for f in ("ring", "pinky"))):
         return "two_fingers"
-    # These two move or stop the drone, so only the model's label counts, not a guess from the joints.
+    # These two change how the drone moves, so only the model's label counts, not a guess from the joints.
     if hand.label == "Thumb_Up":
         return "thumbs_up"
     if hand.label == "Closed_Fist" and lm[9][1] < lm[0][1]:   # knuckles above the wrist: not a hanging arm
@@ -105,7 +105,7 @@ class GestureTracker:
 
     def update(self, hands: List[Hand], size: Tuple[int, int], t: float,
                allow: Sequence[str] = ("point", "photo")) -> GestureResult:
-        """allow: which of "point", "stop", "go", "video", "photo" are active (see pipeline.gestures_allowed)."""
+        """allow: which of "point", "fist", "follow", "video", "photo" are active (see pipeline.MODE_GESTURES)."""
         cfg, (w, h) = self.cfg, size
         res = GestureResult(hands=hands, gestures=[classify(hd) for hd in hands])
 

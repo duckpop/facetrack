@@ -139,8 +139,6 @@ def result_json(res, cmd=None, gest=None, photo_path=None) -> str:
         out["recognised_by"] = res.recognised_by
     if res.search_dir:
         out["search"] = "right" if res.search_dir > 0 else "left"
-    if res.stopped:
-        out["stopped"] = True
     if gest is not None:
         out["gestures"] = [g for g in gest.gestures if g]
         if gest.video:
@@ -238,7 +236,7 @@ def make_flight_link(a):
 
 def run_controller(ctl, res, now, link=None):
     """Command for this frame (and send it to the drone when --fly is on)."""
-    cmd = ctl.update(res.target, res.target_distance_m, now, res.mode, res.search_dir, res.stopped)
+    cmd = ctl.update(res.target, res.target_distance_m, now, res.mode, res.search_dir)
     if link is not None:
         link.send_command(cmd)
     return cmd

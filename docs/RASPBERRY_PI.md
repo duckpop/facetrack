@@ -114,7 +114,7 @@ another program.
 Gestures need a camera image on the Pi (Pi camera or USB webcam), not the Grove: install mediapipe as in
 docs/ROS2.md ("Hand gestures"; on Raspberry Pi OS use `pip install --no-deps mediapipe ...` inside the venv), then
 `facetrack-webcam --source picam --gestures --mode tripod`. Expect a lower frame rate than a laptop.
-In follow mode add `--gestures` to stop with a fist and go on with thumbs up. It runs the hand model on every frame,
+In follow mode add `--gestures` to switch to tripod (or group) with a fist and back to follow with thumbs up. It runs the hand model on every frame,
 so leave it out if the Pi gets too slow.
 The Grove can't do the finger target (no hand-landmark model, one model at a time). SenseCraft has a
 rock-paper-scissors gesture model for it ("paper" = open palm), but it replaces the face model while it runs.

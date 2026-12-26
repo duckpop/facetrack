@@ -53,7 +53,7 @@ For true ranging, add a forward rangefinder (ToF/LiDAR, used automatically as th
   to make it just hover, and keep a hand on the RC switch.
 * Follow mode keeps distance with the distance *estimate* (methods 1 + 2), which is roughly ±10–25 %.
 * The fingertip target is a 2D image point: it's centred with you, it is not a 3D "look where I point".
-* **The fist is not an emergency stop.** The hand model can miss it (bad light, motion blur, a hand outside the
+* **The fist is not an emergency stop.** It switches to tripod or group mode, where the drone still turns and climbs. The hand model can miss it (bad light, motion blur, a hand outside the
   picture or, beyond about 1.5 m, more than about 60 cm from your face). Use the RC mode switch when it matters.
   Gesture range was only checked with hand photos shrunk to the size they'd have at 2 to 6 m, not with a live camera.
 * Gestures run on the laptop / ROS 2 only. The Grove Vision AI V2 runs one model at a time and has no hand-landmark

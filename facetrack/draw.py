@@ -71,9 +71,7 @@ def draw(img, res: FrameResult, cam: CameraModel, command: Command):
         tb = res.target_bbox
         _box(img, tb, (0, 255, 255), 2)
         _text(img, "person + finger", (int(tb.x), int(tb.y2) + 18), 0.55, (0, 255, 255), 2)
-    if res.stopped:
-        _text(img, "STOPPED - thumbs up to follow", (w // 2 - 230, 140), 0.9, (0, 0, 255), 2)
-    elif res.target_kind == "lost":
+    if res.target_kind == "lost":
         side = "right" if res.search_dir > 0 else "left"
         _text(img, f"LOST - searching {side}", (w // 2 - 120, 75), 0.9, (0, 0, 255), 2)
     if res.target is not None:
@@ -98,7 +96,8 @@ HAND_EDGES = [(0, 1), (1, 2), (2, 3), (3, 4), (0, 5), (5, 6), (6, 7), (7, 8), (5
 
 HAND_COLORS = {"point": (0, 255, 255), "open_palm": (255, 200, 0), "fist": (0, 0, 255), "thumbs_up": (80, 220, 80),
                "two_fingers": (255, 80, 255)}   # BGR
-HOLD_HINTS = {"photo": "hold for photo", "stop": "hold to stop", "go": "hold to follow", "video": "hold for video"}
+HOLD_HINTS = {"photo": "hold for photo", "fist": "hold for tripod / group", "follow": "hold to follow",
+              "video": "hold for video"}
 
 
 def draw_gestures(img, g, flash: float, message: str):
@@ -128,7 +127,7 @@ def draw_gestures(img, g, flash: float, message: str):
 # Keys 1/2/3 switch the flight mode in the laptop app and the ROS 2 window.
 MODE_KEYS = {ord(str(i)): m for i, m in enumerate(MODES, 1)}
 MODE_COLORS = {"follow": (60, 180, 255), "tripod": (80, 220, 80), "group": (255, 80, 255)}   # BGR
-MODE_HINTS = {"follow": "locks onto one person, follows slowly, fist = stop",
+MODE_HINTS = {"follow": "locks onto one person, follows slowly, fist = tripod / group",
               "tripod": "one person, turn + up/down, all gestures",
               "group": "fits everyone, turn + up/down, gestures"}
 

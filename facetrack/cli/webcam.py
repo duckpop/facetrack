@@ -70,9 +70,10 @@ def main(argv=None) -> int:
     ap.add_argument("--known-distance", type=float, help="metres, for the K self-calibration key")
     ap.add_argument("--max-frames", type=int, default=0)
     ap.add_argument("--gestures", action="store_true",
-                    help="hand gestures (needs mediapipe), held for a moment: fist = stop, thumbs up = follow me, "
+                    help="hand gestures (needs mediapipe), held for a moment: fist = tripod mode "
+                         "(group mode with several people), thumbs up = follow me, "
                          "two fingers = start/stop a video, open palm = photo; in tripod mode a pointing fingertip "
-                         "joins the person in the shot. follow mode: only the fist, until stopped")
+                         "joins the person in the shot. follow mode: only the fist")
     ap.add_argument("--photo-dir", default="~/facetrack_photos", help="where photos and videos are saved")
     ap.add_argument("--save", help="write the annotated frame(s) here (image path, or video .mp4/.avi)")
     add_camera_args(ap)
@@ -137,8 +138,7 @@ def main(argv=None) -> int:
             if msg:
                 ctl.reset()
                 print(f"[facetrack] {msg}", file=sys.stderr)
-                if gres.fired == "go":
-                    switched_at = time.time()
+                switched_at = time.time()
             if gres.fired == "video":
                 print(f"[facetrack] video {'started: ' + gres.video if gres.video else 'stopped'}", file=sys.stderr)
             if photo:
@@ -167,7 +167,7 @@ def main(argv=None) -> int:
             new_mode = MODE_KEYS.get(key)
             if key == ord("g"):
                 new_mode = next_mode(pipe.cfg.mode)
-            if new_mode and (new_mode != pipe.cfg.mode or pipe.stopped):
+            if new_mode and new_mode != pipe.cfg.mode:
                 pipe.set_mode(new_mode)
                 ctl.reset()
                 switched_at = time.time()

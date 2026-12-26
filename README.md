@@ -21,7 +21,7 @@ A Python library and ESP32 firmware that turn face and body boxes from any detec
 - Exact yaw and pitch angles from a camera model built from a calibration, the lens specs or just a field of view
 - A webcam app with JSON, CSV and UDP output, a ROS 2 package and a follow mode for a Raspberry Pi on the drone
 - Firmware for a XIAO ESP32S3 that reads a Grove Vision AI V2 over I2C and sends MAVLink to ArduPilot (off by default)
-- Hand gestures: a fist stops the drone, thumbs up makes it follow you, two fingers start or stop a video, an open palm takes a photo, and pointing brings your finger into the shot
+- Hand gestures: a fist switches to tripod mode (or group mode with several people), thumbs up makes it follow you, two fingers start or stop a video, an open palm takes a photo, and pointing brings your finger into the shot
 
 ## 3. How it works
 
@@ -115,12 +115,12 @@ Hold a gesture for about 0.6 s and it happens once; change your hand before doin
 
 | Gesture | What it does | Works in |
 |---|---|---|
-| **fist**, held up | stops: no movement commands, so the drone hovers until thumbs up or a mode change | every mode |
-| **thumbs up** | follows the person who shows it. After a stop in follow mode, goes on with the same person | tripod, group, and follow once stopped |
-| **two fingers** (victory sign) | starts a video, and stops it the next time | tripod, group, and follow once stopped |
+| **fist**, held up | with one person in view, switches to tripod mode; with two or more, to group mode. Either way the drone stops moving forward and back, but keeps turning and going up/down | every mode |
+| **thumbs up** | follows the person who shows it | tripod, group |
+| **two fingers** (victory sign) | starts a video, and stops it the next time (a running video keeps going when the mode changes) | tripod, group |
 | **open palm** | takes a photo | tripod, group |
 
-Follow mode learns the face of whoever it locks onto, so after a stop it goes on with that person even if somebody else shows the thumbs up. Close to the camera anyone's fist stops the drone; past about 1.5 m follow mode only sees the hands of the person it follows. The fist is a convenience, not a safety system: the hand model can miss it, so keep the RC switch at hand.
+One person's fist is enough for a group, and somebody who appears for less than half a second isn't counted. Thumbs up follows whoever shows it. Close to the camera anyone's fist counts; past about 1.5 m follow mode only sees the hands of the person it follows. The fist is not an emergency stop: the drone still turns and climbs in tripod and group mode, and the hand model can miss it, so keep the RC switch at hand.
 
 Switch instantly with keys **1** (follow), **2** (tripod), **3** (group) in the window (a bar at the top shows the active mode), `--mode follow|tripod|group` at start, `MODE FOLLOW` on the ESP32's USB serial, or `ros2 topic pub --once /facetrack/set_mode std_msgs/msg/String "{data: follow}"` in ROS 2. **R** (or `RESET`, or `/facetrack/reset_lock`) makes follow mode forget its person and lock onto the next one. Follow mode is meant to run on a Raspberry Pi on the drone: see [docs/RASPBERRY_PI.md](docs/RASPBERRY_PI.md).
 

@@ -82,10 +82,8 @@ class AimController:
         return cur + _clamp(want - cur, step)
 
     def update(self, aim: Optional[Aim], distance_m: Optional[float], t: float,
-               mode: str = "tripod", search_dir: int = 0, stopped: bool = False) -> Command:
+               mode: str = "tripod", search_dir: int = 0) -> Command:
         c = self.cfg
-        if stopped:   # no command, so the drone hovers
-            aim, search_dir = None, 0
         if aim is None:
             lost_long = self._last_seen is None or t - self._last_seen > c.lost_timeout_s
             if lost_long:

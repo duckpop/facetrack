@@ -23,8 +23,8 @@ Flight mode (parameter ``mode``, G key in the window, or a std_msgs/String on fa
   follow  lock onto the first person, follow them slowly at follow_distance_m, turn to search when lost
   tripod  one person, turn + up/down only; a pointing fingertip joins the shot
   group   centre everyone, turn + up/down only
-Held hand gestures: fist = stop (all modes), and in tripod and group thumbs up = follow me,
-two fingers = start/stop a video, open palm = photo.
+Held hand gestures: fist = tripod mode, or group mode with several people in view; in tripod and
+group thumbs up = follow me, two fingers = start/stop a video, open palm = photo.
 std_msgs/Empty on facetrack/reset_lock (or R in the window): follow the next person seen.
 
 Publishes (all under facetrack/):
@@ -267,7 +267,7 @@ class FaceTrackNode(Node):
         except ValueError as e:
             self.get_logger().error(str(e))
             return
-        if mode == self.cfg.mode and not (self.pipe is not None and self.pipe.stopped):
+        if mode == self.cfg.mode:
             return
         if self.pipe is not None:
             self.pipe.set_mode(mode)
@@ -291,7 +291,7 @@ class FaceTrackNode(Node):
         t = _stamp_s(header)
         res = self.pipe.process(dets, t, self.current_pose(), self._get("fwd"),
                                 gres.finger_px if gres else None, face_sig)
-        cmd = self.ctl.update(res.target, res.target_distance_m, t, res.mode, res.search_dir, res.stopped)
+        cmd = self.ctl.update(res.target, res.target_distance_m, t, res.mode, res.search_dir)
         self._publish(res, cmd, header, gres, photo)
         return res, cmd
 
@@ -373,8 +373,7 @@ class FaceTrackNode(Node):
             if msg:
                 self.ctl.reset()
                 self.get_logger().info(msg)
-                if gres.fired == "go":
-                    self._switched_at = time.monotonic()
+                self._switched_at = time.monotonic()
             if gres.fired == "video":
                 self.get_logger().info(f"video {'started: ' + gres.video if gres.video else 'stopped'}")
         self.stats["det_ms"] += (time.monotonic() - t0) * 1000
