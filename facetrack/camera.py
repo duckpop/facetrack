@@ -136,11 +136,7 @@ class CameraModel:
         if path.lower().endswith(".json"):
             with open(path) as f:
                 return cls.from_dict(json.load(f))
-        try:
-            import cv2  # only needed for OpenCV's YAML/XML format
-            import numpy as np  # noqa: F401
-        except ImportError as e:  # pragma: no cover
-            raise RuntimeError("Reading YAML/XML calibration needs opencv-python") from e
+        import cv2  # only needed for OpenCV's YAML/XML format
         fs = cv2.FileStorage(path, cv2.FILE_STORAGE_READ)
         k = fs.getNode("camera_matrix").mat()
         dist = fs.getNode("distortion_coefficients").mat()
@@ -154,12 +150,10 @@ class CameraModel:
 
     @classmethod
     def from_preset(cls, name: str, width: Optional[int] = None, height: Optional[int] = None) -> "CameraModel":
-        p = dict(PRESETS[name])
-        p.pop("notes", None)
-        cam = cls.from_dict(p)
-        cam = replace(cam, name=name)
+        p = PRESETS[name]
+        cam = cls.from_fov(p["width"], p["height"], dfov_deg=p["dfov_deg"], name=name)
         if width and height and (width, height) != (cam.width, cam.height):
-            cam = cam.for_model_input(width, height, mode=p.get("resize_mode", "crop"))
+            cam = cam.for_model_input(width, height)
         return cam
 
     # ------------------------------------------------------------- transforms
@@ -172,15 +166,9 @@ class CameraModel:
     def cropped(self, x0: float, y0: float, w: int, h: int) -> "CameraModel":
         return replace(self, width=w, height=h, cx=self.cx - x0, cy=self.cy - y0)
 
-    def for_model_input(self, model_w: int, model_h: int, mode: str = "crop") -> "CameraModel":
-        """Intrinsics of the image a detector actually sees.
-
-        mode="crop":    centre-crop to the model's aspect ratio, then resize
-                        (what most embedded pipelines and letterbox-free resizers do)
-        mode="stretch": resize the whole frame, ignoring aspect ratio
-        """
-        if mode == "stretch":
-            return self.scaled(model_w, model_h)
+    def for_model_input(self, model_w: int, model_h: int) -> "CameraModel":
+        """Intrinsics of the image a detector actually sees: centre-crop to the model's
+        aspect ratio, then resize (what most embedded pipelines do)."""
         target_aspect = model_w / model_h
         if self.width / self.height > target_aspect:
             cw, ch = int(round(self.height * target_aspect)), self.height
@@ -202,10 +190,9 @@ class CameraModel:
         """Pixel -> normalised image coordinates (x, y) on the z=1 plane."""
         x = (u - self.cx) / self.fx
         y = (v - self.cy) / self.fy
-        if not self.dist or not any(self.dist):
+        if not any(self.dist):
             return x, y
-        k = list(self.dist) + [0.0] * (5 - len(self.dist))
-        k1, k2, p1, p2, k3 = k[:5]
+        k1, k2, p1, p2, k3 = (list(self.dist) + [0.0] * 5)[:5]
         x0, y0 = x, y
         for _ in range(8):  # fixed-point inversion of the Brown-Conrady model
             r2 = x * x + y * y
@@ -228,41 +215,22 @@ class CameraModel:
         dot = max(-1.0, min(1.0, a[0] * b[0] + a[1] * b[1] + a[2] * b[2]))
         return math.acos(dot)
 
-    def to_dict(self) -> dict:
-        d = asdict(self)
-        d["dist"] = list(self.dist)
-        d["hfov_deg"] = round(self.hfov_deg, 3)
-        d["vfov_deg"] = round(self.vfov_deg, 3)
-        return d
-
     def save_json(self, path: str) -> None:
-        d = self.to_dict()
-        d.pop("hfov_deg"); d.pop("vfov_deg")
         with open(path, "w") as f:
-            json.dump(d, f, indent=2)
+            json.dump(asdict(self), f, indent=2)
 
 
 # Starting points.  FOV figures from vendors are often ambiguous (horizontal vs
 # diagonal) - calibrate (cli/calibrate.py) or use from_known_face for real accuracy.
+# crop: the detector sees a centre crop of this frame (the Grove's square model input).
 PRESETS = {
-    "generic_webcam": {
-        "width": 1280, "height": 720, "dfov_deg": 70.0,
-        "notes": "Typical laptop webcam (65-80 deg diagonal). Calibrate for accuracy.",
-    },
-    "logitech_c920": {
-        "width": 1920, "height": 1080, "dfov_deg": 78.0,
-        "notes": "Logitech spec: 78 deg diagonal.",
-    },
-    "grove_vai_v2_ov5647_62": {
-        # Seeed sells this as "OV5647-62 FOV" (product page also says 69.1).
-        # OV5647 active area 3.674 x 2.738 mm (1.4 um pixels, 2592x1944).
-        # Treated here as 62 deg diagonal on the 4:3 sensor; verify by calibrating.
-        "width": 640, "height": 480, "dfov_deg": 62.0, "resize_mode": "crop",
-        "notes": "Grove Vision AI V2 kit camera. Model input is usually a square "
-                 "centre crop (e.g. 192x192 or 240x240) - pass width/height to get it.",
-    },
-    "grove_vai_v2_ov5647_160": {
-        "width": 640, "height": 480, "dfov_deg": 160.0, "resize_mode": "crop",
-        "notes": "Fisheye. Pinhole model is a poor fit; calibrate with distortion.",
-    },
+    # Typical laptop webcam (65-80 deg diagonal).
+    "generic_webcam": {"width": 1280, "height": 720, "dfov_deg": 70.0},
+    # Logitech spec: 78 deg diagonal.
+    "logitech_c920": {"width": 1920, "height": 1080, "dfov_deg": 78.0},
+    # Grove Vision AI V2 kit camera, sold as "OV5647-62 FOV" (product page also says 69.1).
+    # Treated here as 62 deg diagonal on the 4:3 sensor; verify by calibrating.
+    "grove_vai_v2_ov5647_62": {"width": 640, "height": 480, "dfov_deg": 62.0, "crop": True},
+    # Fisheye. Pinhole model is a poor fit; calibrate with distortion.
+    "grove_vai_v2_ov5647_160": {"width": 640, "height": 480, "dfov_deg": 160.0, "crop": True},
 }

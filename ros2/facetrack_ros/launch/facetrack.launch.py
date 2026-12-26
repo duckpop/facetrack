@@ -53,12 +53,13 @@ ARGS = {
 
 def _nodes(context):
     a = {k: LaunchConfiguration(k).perform(context) for k in ARGS}
-    cam_params = {"calib": a["calib"], "hfov_deg": float(a["hfov_deg"]), "dfov_deg": float(a["dfov_deg"]),
-                  "focal_mm": float(a["focal_mm"]), "sensor_w_mm": float(a["sensor_w_mm"])}
+    webcam_params = dict(calib=a["calib"], hfov_deg=float(a["hfov_deg"]), dfov_deg=float(a["dfov_deg"]),
+                         focal_mm=float(a["focal_mm"]), sensor_w_mm=float(a["sensor_w_mm"]),
+                         device=a["device"], width=int(a["width"]), height=int(a["height"]),
+                         fps=float(a["fps"]), fourcc=a["fourcc"])
     mode = a["input"]
-    params = dict(cam_params,
+    params = dict(webcam_params,
                   input={"grove": "grove", "webcam": "webcam"}.get(mode, "image"),
-                  device=a["device"], width=int(a["width"]), height=int(a["height"]), fps=float(a["fps"]), fourcc=a["fourcc"],
                   show_window=a["show_window"].lower() == "true",
                   gestures=a["gestures"].lower() == "true", photo_dir=a["photo_dir"], detect_width=int(a["detect_width"]),
                   detector=a["detector"], persons=a["persons"].lower() == "true",
@@ -72,9 +73,7 @@ def _nodes(context):
     if mode == "camera_node":
         image, info = "/camera/image_raw", "/camera/camera_info"
         nodes.append(Node(package="facetrack_ros", executable="webcam_node", name="webcam", namespace="camera",
-                          output="screen",
-                          parameters=[dict(cam_params, device=a["device"], width=int(a["width"]),
-                                           height=int(a["height"]), fps=float(a["fps"]), fourcc=a["fourcc"])]))
+                          output="screen", parameters=[webcam_params]))
     nodes.append(Node(package="facetrack_ros", executable="facetrack_node", name="facetrack", output="screen",
                       parameters=[params],
                       remappings=[("image", image), ("camera_info", info), ("vehicle_pose", a["vehicle_pose"])]))

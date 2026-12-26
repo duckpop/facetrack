@@ -63,8 +63,8 @@ static int collectTargets() {
     Target &t = cands[n];
     t = Target{};
     t.has_person = true;
+    t.face_is_guess = true;  // face box not measured: distance from ipd / body height, not its size
     t.person = boxFromCenter(k.box.x, k.box.y, k.box.w, k.box.h);
-    t.score = k.box.score / 100.0f;
     // COCO order: 0 nose, 1 left eye, 2 right eye, 3 left ear, 4 right ear
     if (k.points.size() >= 3 && k.points[1].score >= 30 && k.points[2].score >= 30) {
       t.lm.has_eyes = true;
@@ -74,10 +74,8 @@ static int collectTargets() {
       float ipd = hypotf(t.lm.lx - t.lm.rx, t.lm.ly - t.lm.ry);
       float w = fmaxf(ipd * 2.4f, 4.0f);
       t.face = boxFromCenter(ex, ey + 0.1f * w, w, w * 1.25f);
-      t.face_is_guess = true;  // box built from landmarks: use ipd, not box size
     } else {
       t.face = faceFromPerson(t.person);
-      t.face_is_guess = true;
     }
     n++;
   }
@@ -88,7 +86,6 @@ static int collectTargets() {
     Target &t = cands[n];
     t = Target{};
     Box box = boxFromCenter(b.x, b.y, b.w, b.h);  // SSCMA boxes are centre-based
-    t.score = b.score / 100.0f;
 #if MODEL_KIND == MODEL_FACE
     t.face = box;
 #else
@@ -269,11 +266,11 @@ void setup() {
 }
 
 void loop() {
-  static uint32_t last_hb = 0;
   static float last_face_w = 0;
   uint32_t now = millis();
 #if USE_MAVLINK
   static bool hb_sent = false;
+  static uint32_t last_hb = 0;
   if (!hb_sent || now - last_hb >= 1000) {
     mavHeartbeat();
     if (!fresh(fd.t_att) && (now / 1000) % 5 == 0) mavRequestStreams();  // until data flows

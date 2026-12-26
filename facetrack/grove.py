@@ -25,15 +25,10 @@ from typing import Iterator, Optional
 from .camera import CameraModel
 from .geometry import CameraPose
 from .pipeline import FaceTrackPipeline, PipelineConfig
-from .sscma import SSCMASerial, parse_invoke
+from .sscma import LABELS, SSCMASerial, parse_invoke
 from .types import FrameResult
 
-LABELS = {
-    "face": ({}, "face"),
-    "person": ({}, "person"),
-    "pose": ({0: "person"}, "person"),
-    "coco": ({0: "person"}, "ignore"),
-}
+PRESET = "grove_vai_v2_ov5647_62"   # the kit camera
 
 
 @dataclass
@@ -63,9 +58,9 @@ class GroveDistance:
                  camera: Optional[CameraModel] = None, mode: str = "tripod",
                  pose: Optional[CameraPose] = None, baud: int = 921600):
         self.labels, self.default = LABELS[model]
-        self.camera = camera or CameraModel.from_preset("grove_vai_v2_ov5647_62", *model_size)
         self._fixed_camera = camera is not None
-        self.pipe = FaceTrackPipeline(self.camera, PipelineConfig(mode=mode, default_pose=pose))
+        camera = camera or CameraModel.from_preset(PRESET, *model_size)
+        self.pipe = FaceTrackPipeline(camera, PipelineConfig(mode=mode, default_pose=pose))
         self.dev = SSCMASerial(port, baud)
         self.t0 = time.time()
 
@@ -74,14 +69,10 @@ class GroveDistance:
         self.pipe.cfg.default_pose = pose
 
     def __iter__(self) -> Iterator[Reading]:
-        self.dev.stop()
-        time.sleep(0.2)
-        self.dev.start(with_image=False)
+        self.dev.start()
         try:
             while True:
-                for ev in self.dev.read_events():
-                    if ev.get("name") != "INVOKE" or ev.get("type") != 1:
-                        continue
+                for ev in self.dev.read_invokes():
                     yield self.process_event(ev)
         finally:
             self.dev.stop()
@@ -89,7 +80,7 @@ class GroveDistance:
     def process_event(self, ev: dict) -> Reading:
         dets, wh = parse_invoke(ev, self.labels, self.default)
         if wh and not self._fixed_camera and wh != (self.pipe.camera.width, self.pipe.camera.height):
-            self.pipe.set_camera(CameraModel.from_preset("grove_vai_v2_ov5647_62", *wh))
+            self.pipe.set_camera(CameraModel.from_preset(PRESET, *wh))
         res = self.pipe.process(dets, time.time() - self.t0)
         t = res.target
         return Reading(res.timestamp, t is not None, res.target_distance_m, res.target_distance_size_m,

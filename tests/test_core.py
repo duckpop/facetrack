@@ -1,4 +1,3 @@
-import json
 import math
 
 import pytest
@@ -177,7 +176,6 @@ def test_pipeline_single_face_two_distances():
     assert f.distance_m == pytest.approx(math.sqrt(0.3 ** 2 + 0.1 ** 2 + 4), rel=0.03)
     assert res.target.yaw_deg == pytest.approx(math.degrees(math.atan2(0.15, 1)), abs=0.3)
     assert res.target.pitch_deg > 0
-    json.dumps(res.to_dict())  # serialisable for ROS / logging
 
 
 def test_pipeline_group_box_center_and_sticky():

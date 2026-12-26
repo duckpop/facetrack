@@ -10,8 +10,9 @@ from __future__ import annotations
 import argparse
 import csv
 import json
-import socket
 import sys
+
+from .common import open_udp
 
 FIELDS = ["t", "n", "target", "distance_m", "yaw_deg", "pitch_deg", "offset_x_px", "offset_y_px",
           "dist_method1", "dist1_m", "dist_method2", "dist2_m",
@@ -41,15 +42,12 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     import serial  # pyserial
     ser = serial.Serial(a.port, a.baud, timeout=1)
-    f = w = None
+    f = None
     if a.csv:
         f = open(a.csv, "w", newline="")
         w = csv.writer(f)
         w.writerow(FIELDS)
-    udp = None
-    if a.udp:
-        host, port = a.udp.rsplit(":", 1)
-        udp = (socket.socket(socket.AF_INET, socket.SOCK_DGRAM), (host, int(port)))
+    udp = open_udp(a.udp) if a.udp else None
     try:
         while True:
             line = ser.readline().decode(errors="ignore").strip()
@@ -63,7 +61,7 @@ def main(argv=None) -> int:
                 print(line, flush=True)
             if udp:
                 udp[0].sendto(line.encode(), udp[1])
-            if w and "t" in d:
+            if f and "t" in d:
                 w.writerow(row_from_esp32(d))
                 f.flush()
     except KeyboardInterrupt:

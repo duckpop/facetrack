@@ -44,22 +44,30 @@ annotated live view: no ROS image transport involved.
 from __future__ import annotations
 
 import math
+import os
 import threading
 import time
 
+import cv2
 import rclpy
 import rclpy.parameter
 from geometry_msgs.msg import PoseStamped, Twist, Vector3, Vector3Stamped
 from rclpy.node import Node
-from rclpy.qos import qos_profile_sensor_data
-from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy
+from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from sensor_msgs.msg import CameraInfo, CompressedImage, Image, Range
-from std_msgs.msg import Empty, String
+from std_msgs.msg import Empty, Header, String
 
 from facetrack import AimController, CameraModel, ControlConfig, FaceTrackPipeline, PipelineConfig
+from facetrack.appearance import add_signatures
 from facetrack.cli.common import result_json
+from facetrack.detectors import make_detector
+from facetrack.draw import MODE_KEYS, draw, draw_mode_bar
 from facetrack.geometry import CameraPose, pose_from_flight_controller
+from facetrack.hands import GestureEngine, try_make_hands
+from facetrack.pipeline import mode_gestures, next_mode, normalize_mode
+from facetrack.sscma import LABELS, SSCMASerial, parse_invoke
 
+from .capture import open_camera
 from .img import from_bgr, to_bgr
 from .webcam_node import camera_from_params, declare_camera_params
 
@@ -74,6 +82,18 @@ def _quat_to_pitch_roll(q):
     pitch = math.asin(max(-1.0, min(1.0, 2 * (w * y - z * x))))
     # FLU: +pitch about the left axis is nose DOWN; +roll about forward is right side DOWN
     return -math.degrees(pitch), math.degrees(roll)
+
+
+def _stamp_s(header) -> float:
+    return header.stamp.sec + header.stamp.nanosec * 1e-9
+
+
+def _vec(header, *xyz) -> Vector3Stamped:
+    """Vector3Stamped from three numbers; None becomes NaN (not available)."""
+    v = Vector3Stamped()
+    v.header = header
+    v.vector.x, v.vector.y, v.vector.z = (NAN if x is None else float(x) for x in xyz)
+    return v
 
 
 class FaceTrackNode(Node):
@@ -116,7 +136,7 @@ class FaceTrackNode(Node):
         d("grove_model", "face")          # face | person | pose | coco
         d("grove_size", "240x240")
         declare_camera_params(self)
-        p = lambda n: self.get_parameter(n).value  # noqa: E731
+        p = self._p
 
         cfg = PipelineConfig(mode=p("target_mode") or p("mode"))
         cfg.distance.face_width_m = p("face_width_m")
@@ -129,8 +149,9 @@ class FaceTrackNode(Node):
             follow_distance_m=p("follow_distance_m"), max_speed_mps=p("follow_speed_mps"),
             max_accel_mps2=p("accel_mps2"), search_yaw_dps=p("search_yaw_dps"), vertical=p("vertical"),
             max_yaw_rate_dps=p("max_yaw_rate_dps")))
-        self.pipe = None
+        self.pipe = None                  # made on the first frame, when the camera is known
         self.info_cam = None
+        self.dev = self.cap = None        # the Grove or webcam, when this node reads it directly
         self.v = {}   # live inputs: name -> (value, time)
 
         pub = self.create_publisher
@@ -144,6 +165,8 @@ class FaceTrackNode(Node):
         self.pub_photo = pub(String, "facetrack/photo", 10)
         self.stats = {"n": 0, "det_ms": 0.0, "t0": time.monotonic()}
         self.gest = None
+        self._switched_at = -99.0         # time of the last mode change
+        self._warned_display = False
 
         sub = self.create_subscription
         sub(String, "facetrack/set_mode", lambda m: self.set_mode(m.data.strip()), 10)
@@ -153,21 +176,17 @@ class FaceTrackNode(Node):
         sub(Range, "forward_range", lambda m: self._range("fwd", m), qos_profile_sensor_data)
         sub(Vector3, "camera_pose", lambda m: self._set("cam_pose", CameraPose(m.x, m.y, m.z)), 10)
 
-        self.mode = p("input")
-        if self.mode in ("image", "webcam"):
-            from facetrack.detectors import make_detector
+        source = p("input")
+        if source in ("image", "webcam"):
             self.detect = make_detector(p("detector"), p("persons"), p("yunet_model") or None)
-            aspect = getattr(self.detect, "face_box_aspect", None)
-            if aspect:
-                cfg.distance.face_height_m = cfg.distance.face_width_m * aspect
+            cfg.distance.face_height_m = cfg.distance.face_width_m * self.detect.face_box_aspect
             if p("gestures"):
-                from facetrack.hands import GestureEngine, try_make_hands
                 hands = try_make_hands(p("gesture_model") or None, log=self.get_logger().warning)
                 if hands is not None:
                     self.gest = GestureEngine(hands, p("photo_dir"), p("detect_width"))
                     self.get_logger().info(f"hand gestures on (tripod: point + palm photo, group: palm photo) "
                                            f"(saved to {self.gest.photo_dir})")
-        if self.mode == "image":
+        if source == "image":
             # Keep only the newest frame: if detection is slower than the camera we skip
             # frames instead of falling behind.  Reliable by default: big raw images are
             # split into many network fragments, and a best-effort reader drops the whole
@@ -177,25 +196,24 @@ class FaceTrackNode(Node):
             latest_only = QoSProfile(depth=1, reliability=rel, history=HistoryPolicy.KEEP_LAST)
             sub(Image, "image", self.on_image, latest_only)
             sub(CameraInfo, "camera_info", self.on_info, qos_profile_sensor_data)
-        elif self.mode == "webcam":
+        elif source == "webcam":
             self._open_webcam()
-        elif self.mode == "grove":
-            from facetrack.cli.grove_usb import LABELS
-            from facetrack.sscma import SSCMASerial
+        elif source == "grove":
             self.labels, self.default_label = LABELS[p("grove_model")]
             mw, mh = (int(x) for x in p("grove_size").lower().split("x"))
             self.grove_cam = self._grove_camera(mw, mh)
             self.dev = SSCMASerial(p("grove_port"))
-            self.dev.stop()
-            time.sleep(0.2)
-            self.dev.start(with_image=False)
+            self.dev.start()
             self.create_timer(0.01, self.on_grove)
             self.get_logger().info(f"Grove Vision AI V2 on {p('grove_port')}, model coords {mw}x{mh}, "
                                    f"HFOV {self.grove_cam.hfov_deg:.1f} deg")
-        elif self.mode != "image":
+        else:
             raise ValueError("input must be 'webcam', 'image' or 'grove'")
 
     # ------------------------------------------------------------ live inputs
+    def _p(self, name):
+        return self.get_parameter(name).value
+
     def _set(self, k, val):
         self.v[k] = (val, time.monotonic())
 
@@ -216,7 +234,7 @@ class FaceTrackNode(Node):
         if veh is not None:
             agl = self._get("agl")
             return pose_from_flight_controller(agl if agl is not None else veh[0], veh[1], veh[2],
-                                               self.get_parameter("mount_tilt_deg").value)
+                                               self._p("mount_tilt_deg"))
         cp = self._get("cam_pose")
         if cp is not None:
             return cp
@@ -232,18 +250,16 @@ class FaceTrackNode(Node):
 
     def _camera(self, w, h):
         if self.info_cam is not None:
-            c = self.info_cam
-            return c if (c.width, c.height) == (w, h) else c.scaled(w, h)
+            return self.info_cam.scaled(w, h)
         return camera_from_params(self, w, h)
 
     def _grove_camera(self, w, h):
-        p = self.get_parameter
-        if p("calib").value or p("hfov_deg").value > 0 or (p("focal_mm").value > 0 and p("sensor_w_mm").value > 0):
+        p = self._p
+        if p("calib") or p("hfov_deg") > 0 or (p("focal_mm") > 0 and p("sensor_w_mm") > 0):
             return camera_from_params(self, w, h)
         return CameraModel.from_preset("grove_vai_v2_ov5647_62", w, h)
 
     def set_mode(self, mode: str) -> None:
-        from facetrack.pipeline import normalize_mode
         try:
             mode = normalize_mode(mode)
         except ValueError as e:
@@ -264,15 +280,14 @@ class FaceTrackNode(Node):
             self.pipe.reset_lock()
         self.get_logger().info("lock cleared: following the next person seen")
 
-    def _run(self, cam, dets, header, finger_px=None, gres=None, photo=None):
+    def _run(self, cam, dets, header, gres=None, photo=None):
         if self.pipe is None:
             self.pipe = FaceTrackPipeline(cam, self.cfg)
             self.get_logger().info(f"camera {cam.name}: {cam.width}x{cam.height}, HFOV {cam.hfov_deg:.1f} deg")
         elif cam != self.pipe.camera:
             self.pipe.set_camera(cam)
-        t = header.stamp.sec + header.stamp.nanosec * 1e-9
-        pose = self.current_pose()
-        res = self.pipe.process(dets, t, pose, self._get("fwd"), finger_px)
+        t = _stamp_s(header)
+        res = self.pipe.process(dets, t, self.current_pose(), self._get("fwd"), gres.finger_px if gres else None)
         cmd = self.ctl.update(res.target, res.target_distance_m, t, res.mode, res.search_dir)
         self._publish(res, cmd, header, gres, photo)
         return res, cmd
@@ -287,10 +302,8 @@ class FaceTrackNode(Node):
         self._process_frame(img, self._camera(w, h), msg.header)
 
     def _open_webcam(self):
-        import cv2
-        p = lambda n: self.get_parameter(n).value  # noqa: E731
-        dev = str(p("device"))
-        from .capture import open_camera
+        p = self._p
+        dev = p("device")
         self.cap, frame, how = open_camera(dev, p("width"), p("height"), p("fps"),
                                            log=self.get_logger().warning, fourcc=p("fourcc"))
         self.is_file = how == "file"
@@ -306,8 +319,7 @@ class FaceTrackNode(Node):
 
     def _grab_loop(self):
         """Read frames as fast as the camera delivers them; keep only the newest."""
-        import cv2
-        period = 1.0 / max(1.0, self.get_parameter("fps").value)
+        period = 1.0 / max(1.0, self._p("fps"))
         while self._running:
             ok, frame = self.cap.read()
             if not ok and self.is_file:
@@ -326,15 +338,13 @@ class FaceTrackNode(Node):
             if self._frame_id == self._done_id:
                 return
             frame, self._done_id = self._frame, self._frame_id
-        from std_msgs.msg import Header
-        hdr = Header()
-        hdr.stamp = self.get_clock().now().to_msg()
-        hdr.frame_id = "camera"
-        self._process_frame(frame, self.webcam_cam, hdr)
+        self._process_frame(frame, self.webcam_cam, self._header("camera"))
+
+    def _header(self, frame_id) -> Header:
+        return Header(stamp=self.get_clock().now().to_msg(), frame_id=frame_id)
 
     def _detect(self, img):
-        import cv2
-        dw = self.get_parameter("detect_width").value
+        dw = self._p("detect_width")
         h, w = img.shape[:2]
         if not dw or w <= dw:
             return self.detect(img)
@@ -350,15 +360,12 @@ class FaceTrackNode(Node):
         t0 = time.monotonic()
         dets = self._detect(img)
         if self.cfg.mode == "follow":
-            from facetrack.appearance import add_signatures
             add_signatures(img, dets)   # clothes colours: recognise the followed person after a loss
         gres = photo = None
         if self.gest is not None:
-            from facetrack.pipeline import mode_gestures
-            t = header.stamp.sec + header.stamp.nanosec * 1e-9
-            gres, photo = self.gest.step(img, t, mode_gestures(self.cfg.mode))
+            gres, photo = self.gest.step(img, _stamp_s(header), mode_gestures(self.cfg.mode))
         self.stats["det_ms"] += (time.monotonic() - t0) * 1000
-        res, cmd = self._run(cam, dets, header, gres.finger_px if gres else None, gres, photo)
+        res, cmd = self._run(cam, dets, header, gres, photo)
         self._debug_outputs(img, res, cmd, header, gres)
         st = self.stats
         st["n"] += 1
@@ -368,45 +375,41 @@ class FaceTrackNode(Node):
             self.stats = {"n": 0, "det_ms": 0.0, "t0": time.monotonic()}
 
     def _has_display(self):
-        import os
-        if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
-            if not getattr(self, "_warned_display", False):
-                self.get_logger().warning("show_window: no display found, window disabled")
-                self._warned_display = True
-            return False
-        return True
+        if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
+            return True
+        if not self._warned_display:
+            self.get_logger().warning("show_window: no display found, window disabled")
+            self._warned_display = True
+        return False
 
     def _debug_outputs(self, img, res, cmd, header, gres=None):
-        p = self.get_parameter
-        want_raw = self.pub_dbg.get_subscription_count() > 0
-        want_jpg = self.pub_dbg_c.get_subscription_count() > 0
-        show = p("show_window").value and self._has_display()
-        if not (show or (p("publish_debug_image").value and (want_raw or want_jpg))):
+        publish = self._p("publish_debug_image")
+        want_raw = publish and self.pub_dbg.get_subscription_count() > 0
+        want_jpg = publish and self.pub_dbg_c.get_subscription_count() > 0
+        show = self._p("show_window") and self._has_display()
+        if not (show or want_raw or want_jpg):
             return
-        import cv2
-        from facetrack.draw import draw
-        vis = draw(img.copy(), res, self.pipe.camera, cmd)
-        from facetrack.draw import MODE_KEYS, draw_mode_bar
-        draw_mode_bar(vis, self.cfg.mode, time.monotonic() - getattr(self, "_switched_at", -99.0),
+        vis = img.copy()
+        draw(vis, res, self.pipe.camera, cmd)
+        draw_mode_bar(vis, self.cfg.mode, time.monotonic() - self._switched_at,
                       "R new person  Q close" if show else "")
         if self.gest is not None:
-            self.gest.overlay(vis, gres, header.stamp.sec + header.stamp.nanosec * 1e-9)
+            self.gest.overlay(vis, gres, _stamp_s(header))
         if show:
             cv2.imshow("facetrack", vis)
             key = cv2.waitKey(1) & 0xFF
             if key in MODE_KEYS:
                 self.set_mode(MODE_KEYS[key])
             elif key in (ord("g"), ord("G")):
-                from facetrack.pipeline import MODES
-                self.set_mode(MODES[(MODES.index(self.cfg.mode) + 1) % len(MODES)])
+                self.set_mode(next_mode(self.cfg.mode))
             elif key in (ord("r"), ord("R")):
                 self.reset_lock()
             elif key in (ord("q"), ord("Q")):
                 cv2.destroyAllWindows()
                 self.set_parameters([rclpy.parameter.Parameter("show_window", value=False)])
-        if not p("publish_debug_image").value:
+        if not (want_raw or want_jpg):
             return
-        sc = p("debug_scale").value
+        sc = self._p("debug_scale")
         if 0 < sc < 1:
             vis = cv2.resize(vis, None, fx=sc, fy=sc, interpolation=cv2.INTER_AREA)
         if want_raw:
@@ -420,45 +423,25 @@ class FaceTrackNode(Node):
 
     # ------------------------------------------------------------------ grove
     def on_grove(self):
-        from facetrack.sscma import parse_invoke
-        from std_msgs.msg import Header
-        for ev in self.dev.read_events():
-            if ev.get("name") != "INVOKE" or ev.get("type") != 1:
-                continue
+        for ev in self.dev.read_invokes():
             dets, res_wh = parse_invoke(ev, self.labels, self.default_label)
             if res_wh and res_wh != (self.grove_cam.width, self.grove_cam.height):
                 self.grove_cam = self._grove_camera(*res_wh)
-            hdr = Header()
-            hdr.stamp = self.get_clock().now().to_msg()
-            hdr.frame_id = "grove_camera"
-            self._run(self.grove_cam, dets, hdr)
+            self._run(self.grove_cam, dets, self._header("grove_camera"))
 
     # ---------------------------------------------------------------- outputs
     def _publish(self, res, cmd, header, gres=None, photo=None):
         self.pub_json.publish(String(data=result_json(res, cmd, gres, photo)))
         if res.finger is not None:
-            v = Vector3Stamped()
-            v.header = header
-            v.vector.x, v.vector.y, v.vector.z = res.finger.yaw_deg, res.finger.pitch_deg, NAN
-            self.pub_finger.publish(v)
+            self.pub_finger.publish(_vec(header, res.finger.yaw_deg, res.finger.pitch_deg, None))
         if photo:
             self.pub_photo.publish(String(data=photo))
             self.get_logger().info(f"photo saved: {photo}")
-
-        def f(x):
-            return NAN if x is None else float(x)
         if res.target is not None:
-            v = Vector3Stamped()
-            v.header = header
-            v.vector.x, v.vector.y, v.vector.z = res.target.yaw_deg, res.target.pitch_deg, f(res.target_distance_m)
-            self.pub_aim.publish(v)
-        dmsg = Vector3Stamped()
-        dmsg.header = header
-        dmsg.vector.x = f(res.target_distance_m)
-        dmsg.vector.y = f(res.target_distance_size_m)
-        dmsg.vector.z = f(res.target_distance_ground_m)
-        self.pub_dist.publish(dmsg)
-        tw = Twist()
+            self.pub_aim.publish(_vec(header, res.target.yaw_deg, res.target.pitch_deg, res.target_distance_m))
+        self.pub_dist.publish(_vec(header, res.target_distance_m, res.target_distance_size_m,
+                                   res.target_distance_ground_m))
+        tw = Twist()                                      # stays all zeros when there is no command
         if cmd.valid:
             tw.angular.z = -math.radians(cmd.yaw_rate_dps)    # REP-103: +z = counter-clockwise (turn left)
             tw.angular.y = -math.radians(cmd.pitch_rate_dps)  # REP-103: +y = nose down
@@ -467,9 +450,9 @@ class FaceTrackNode(Node):
         self.pub_cmd.publish(tw)
 
     def destroy_node(self):
-        if getattr(self, "dev", None) is not None:
+        if self.dev is not None:
             self.dev.stop()
-        if getattr(self, "cap", None) is not None:
+        if self.cap is not None:
             self._running = False
             time.sleep(0.05)
             self.cap.release()

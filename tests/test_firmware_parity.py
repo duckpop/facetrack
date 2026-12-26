@@ -127,7 +127,6 @@ def test_sketch_method2_from_flight_controller(built):
     ))
     # person standing on the ground: box from head (y=60) to feet (y=170) in the 192x192 model image
     script = f"M {blob.hex()}\nB 96 115 30 110 90 0\nB 96 115 30 110 90 0\n"
-    import importlib  # noqa: F401
     lines = _run_sim(built, "sim_mav_person", script) if os.path.exists(os.path.join(built, "sim_mav_person")) \
         else pytest.skip("person build missing")
     d = lines[-1]
@@ -173,7 +172,7 @@ def test_controller_parity(built):
                              text=True, check=True).stdout.split("\n")
         ctl = AimController(ControlConfig(vertical=vname))
         for (m, h, y, p, d, tt, sd), line in zip(seq, out):
-            aim = Aim((0, 0), (0, 0), (0, 0), y, p, "") if h else None
+            aim = Aim((0, 0), (0, 0), y, p, "") if h else None
             c = ctl.update(aim, None if math.isnan(d) else d, tt, modes[m], sd)
             got = line.split()
             exp = [int(c.valid), c.yaw_rate_dps, c.pitch_rate_dps, c.forward_mps, c.climb_mps, int(c.searching)]

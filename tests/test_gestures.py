@@ -47,7 +47,7 @@ def test_pointing_marks_the_fingertip_after_a_few_frames():
     assert g.update([hand], (1280, 720), 0.0).finger_px is None
     assert g.update([hand], (1280, 720), 0.1).finger_px is None
     r = g.update([hand], (1280, 720), 0.2)
-    assert r.pointing and r.finger_px == pytest.approx(hand.landmarks[8])
+    assert r.finger_px == pytest.approx(hand.landmarks[8])
     assert g.update([make_hand(set())], (1280, 720), 0.3).finger_px is None   # fist: stops
 
 
@@ -57,7 +57,7 @@ def test_gestures_per_mode():
     assert mode_gestures("group") == ("photo",)
     # group: pointing is ignored, the palm photo still works
     g = GestureTracker(GestureConfig(point_frames=1, hold_s=0.0))
-    assert not g.update([make_hand({"index"})], (640, 480), 0.0, mode_gestures("group")).pointing
+    assert not g.update([make_hand({"index"})], (640, 480), 0.0, mode_gestures("group")).finger_px
     assert g.update([make_hand({"index", "middle", "ring", "pinky"})], (640, 480), 0.1, ("photo",)).photo
     # follow: nothing
     g = GestureTracker(GestureConfig(point_frames=1, hold_s=0.0))
@@ -125,8 +125,7 @@ def test_mediapipe_pointing_image():
     img = cv2.imread(IMG)
     r = None
     for i in range(4):
-        r, _ = eng.step(img, i * 0.05)
-    assert r.gestures == ["point"] and r.pointing
+        r, _ = eng.step(img, i * 0.05, ("point", "photo"))
+    assert r.gestures == ["point"] and r.finger_px
     tip = r.hands[0].landmarks[8]
     assert r.finger_px == pytest.approx(tip, abs=15)
-    eng.hands.close()

@@ -55,7 +55,7 @@ from .types import Aim, BBox, DistanceEstimate, Point
 class DistanceConfig:
     # Width of a *detector* face box on an adult.  Bizygomatic breadth averages
     # ~0.14 m; face detector boxes are usually a little wider.  Tune per detector
-    # with cli/calibrate.py --known-distance.
+    # with facetrack-webcam --known-distance.
     face_width_m: float = 0.150
     face_height_m: float = 0.200     # box height chin->brow, very detector dependent
     ipd_m: float = 0.063             # adult mean inter-pupillary distance (~0.054-0.074)
@@ -74,10 +74,6 @@ class DistanceConfig:
     # Rangefinder
     rangefinder_beam_deg: float = 5.0   # full beam width; target must be inside it
     rangefinder_rel_sigma: float = 0.05
-
-
-SIZE_METHODS = ("face_width", "face_height", "ipd", "body_height")
-GROUND_METHODS = ("ground_plane", "ground_plane_face")
 
 
 @dataclass
@@ -118,28 +114,27 @@ def pose_from_flight_controller(
 def depression_deg(cam: CameraModel, p: Point, pose: CameraPose) -> float:
     """Angle of the ray through pixel p below the horizon, in degrees."""
     x, y = cam.undistort_point(*p)
-    z = 1.0
     r = math.radians(pose.roll_deg)
     # undo roll (about the optical axis), then tilt (about the camera x axis)
     xr = x * math.cos(r) - y * math.sin(r)
     yr = x * math.sin(r) + y * math.cos(r)
     t = math.radians(pose.tilt_down_deg)
-    yl = yr * math.cos(t) + z * math.sin(t)          # + = down
-    zl = -yr * math.sin(t) + z * math.cos(t)
+    yl = yr * math.cos(t) + math.sin(t)          # + = down
+    zl = -yr * math.sin(t) + math.cos(t)
     return math.degrees(math.atan2(yl, math.hypot(xr, zl)))
 
 
-def _ground_sigma(dep_rad: float, cfg: "DistanceConfig", extra: float = 0.0) -> float:
+def _ground_sigma(dep_rad: float, cfg: DistanceConfig, extra: float = 0.0) -> float:
     ang = math.radians(cfg.angle_sigma_deg) / max(1e-6, math.sin(dep_rad) * math.cos(dep_rad))
     return math.sqrt(cfg.height_rel_sigma ** 2 + ang ** 2 + extra ** 2)
 
 
 def ground_plane_distance(
-    cam: CameraModel, pose: CameraPose, face_center: Point, person: Optional[BBox],
-    cfg: "DistanceConfig",
+    cam: CameraModel, pose: Optional[CameraPose], face_center: Point, person: Optional[BBox],
+    cfg: DistanceConfig,
 ) -> Tuple[Optional[DistanceEstimate], Optional[float]]:
     """Method 2.  Returns (slant distance to the face, horizontal ground distance)."""
-    if pose is None or pose.height_m is None or pose.height_m <= 0:
+    if pose is None or pose.height_m <= 0:
         return None, None
     if person is not None and person.y2 < cam.height - 1 and person.h >= cfg.min_px:
         dep = depression_deg(cam, (person.center[0], person.y2), pose)
@@ -160,7 +155,7 @@ def ground_plane_distance(
     return None, None
 
 
-def rangefinder_distance(aim: Aim, range_m: Optional[float], cfg: "DistanceConfig") -> Optional[DistanceEstimate]:
+def rangefinder_distance(aim: Aim, range_m: Optional[float], cfg: DistanceConfig) -> Optional[DistanceEstimate]:
     if range_m is None or range_m <= 0:
         return None
     half = cfg.rangefinder_beam_deg / 2.0
@@ -180,11 +175,9 @@ def aim_at(cam: CameraModel, p: Point) -> Aim:
     x, y = cam.undistort_point(u, v)
     yaw = math.degrees(math.atan2(x, 1.0))
     pitch = math.degrees(math.atan2(-y, math.sqrt(x * x + 1.0)))
-    dx, dy = u - cam.cx, v - cam.cy
     return Aim(
         center_px=(u, v),
-        offset_px=(dx, dy),
-        offset_norm=(dx / (cam.width / 2.0), dy / (cam.height / 2.0)),
+        offset_px=(u - cam.cx, v - cam.cy),
         yaw_deg=yaw,
         pitch_deg=pitch,
         direction=describe(yaw, pitch),
@@ -200,10 +193,6 @@ def describe(yaw_deg: float, pitch_deg: float, deadband_deg: float = 1.0) -> str
     return ", ".join(parts) if parts else "centered"
 
 
-def _span(cam: CameraModel, a: Point, b: Point) -> float:
-    return cam.angle_between(a, b)
-
-
 def estimate_distances(
     cam: CameraModel,
     face: Optional[BBox],
@@ -216,16 +205,16 @@ def estimate_distances(
     if face is not None and not face_is_guess:
         cx, cy = face.center
         if face.w >= cfg.min_px:
-            d = angular_size_distance(cfg.face_width_m, _span(cam, (face.x, cy), (face.x2, cy)))
+            d = angular_size_distance(cfg.face_width_m, cam.angle_between((face.x, cy), (face.x2, cy)))
             if d:
                 out.append(DistanceEstimate("face_width", d, cfg.sigma_face_width))
         if face.h >= cfg.min_px:
-            d = angular_size_distance(cfg.face_height_m, _span(cam, (cx, face.y), (cx, face.y2)))
+            d = angular_size_distance(cfg.face_height_m, cam.angle_between((cx, face.y), (cx, face.y2)))
             if d:
                 out.append(DistanceEstimate("face_height", d, cfg.sigma_face_height))
     le, re = landmarks.get("left_eye"), landmarks.get("right_eye")
     if le and re and math.dist(le, re) >= cfg.min_px:
-        d = angular_size_distance(cfg.ipd_m, _span(cam, le, re))
+        d = angular_size_distance(cfg.ipd_m, cam.angle_between(le, re))
         if d:
             out.append(DistanceEstimate("ipd", d, cfg.sigma_ipd))
     if person is not None and person.h >= cfg.min_px:
@@ -233,7 +222,7 @@ def estimate_distances(
         clipped = person.y <= 1 or person.y2 >= cam.height - 1
         if not clipped:
             pcx = person.center[0]
-            d = angular_size_distance(cfg.person_height_m, _span(cam, (pcx, person.y), (pcx, person.y2)))
+            d = angular_size_distance(cfg.person_height_m, cam.angle_between((pcx, person.y), (pcx, person.y2)))
             if d:
                 out.append(DistanceEstimate("body_height", d, cfg.sigma_body_height))
     return out

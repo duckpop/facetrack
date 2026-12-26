@@ -29,7 +29,6 @@ from .types import BBox, Detection, FaceResult, FrameResult, GroupResult, Point
 #           gestures: pointing adds the fingertip as a target point, open palm takes a photo.
 #   group   centre the box around everyone; turn and up/down only.  Open-palm photo only.
 MODES = ("follow", "tripod", "group")
-TARGET_MODES = MODES   # old name
 _OLD_MODES = {"sticky": "follow", "largest": "tripod", "closest": "tripod", "pointed": "tripod"}
 MODE_GESTURES = {"follow": (), "tripod": ("point", "photo"), "group": ("photo",)}
 
@@ -44,6 +43,15 @@ def normalize_mode(mode: str) -> str:
 def mode_gestures(mode: str):
     """Hand gestures active in a mode: subset of ("point", "photo")."""
     return MODE_GESTURES[normalize_mode(mode)]
+
+
+def next_mode(mode: str) -> str:
+    return MODES[(MODES.index(mode) + 1) % len(MODES)]
+
+
+def _mean(xs) -> Optional[float]:
+    xs = [x for x in xs if x is not None]
+    return sum(xs) / len(xs) if xs else None
 
 
 def appearance_similarity(a, b) -> float:
@@ -61,21 +69,12 @@ class PipelineConfig:
     reacquire_similarity: float = 0.55   # follow: how alike (0..1) clothes must be to re-lock after a loss
     min_face_score: float = 0.5
     min_person_score: float = 0.4
-    guess_face_from_person: bool = True   # with a body-only detector, guess where the head is
     # Default camera pose for method 2 (ground plane).  Overridden per frame by
     # process(..., pose=...) when the flight controller supplies height/tilt.
     default_pose: Optional[CameraPose] = None
 
     def __post_init__(self):
         self.mode = normalize_mode(self.mode)
-
-    @property
-    def target_mode(self) -> str:   # old name
-        return self.mode
-
-    @target_mode.setter
-    def target_mode(self, v: str) -> None:
-        self.mode = normalize_mode(v)
 
 
 @dataclass
@@ -134,27 +133,22 @@ class FaceTrackPipeline:
         used = set()
         out: List[_Candidate] = []
         for f in faces:
-            owner = None
-            for i, p in enumerate(persons):
-                if i not in used and p.bbox.contains(f.bbox.center):
-                    if owner is None or p.bbox.area < persons[owner].bbox.area:
-                        owner = i
-            if owner is not None:
-                used.add(owner)
-            lm = dict(f.landmarks)
-            if owner is not None:
-                for k, v in persons[owner].landmarks.items():
-                    lm.setdefault(k, v)
-            app = f.appearance or (persons[owner].appearance if owner is not None else None)
-            out.append(_Candidate(f.bbox, f.score, lm,
-                                  persons[owner].bbox if owner is not None else None, False, False, app))
+            around = [i for i, p in enumerate(persons) if i not in used and p.bbox.contains(f.bbox.center)]
+            if around:   # the smallest body box around the face is its owner
+                i = min(around, key=lambda i: persons[i].bbox.area)
+                used.add(i)
+                p = persons[i]
+                out.append(_Candidate(f.bbox, f.score, {**p.landmarks, **f.landmarks}, p.bbox, False, False,
+                                      f.appearance or p.appearance))
+            else:
+                out.append(_Candidate(f.bbox, f.score, f.landmarks, None, False, False, f.appearance))
         for i, p in enumerate(persons):
             if i in used:
                 continue
             fb = _face_from_landmarks(p.landmarks)
             if fb is not None:
-                out.append(_Candidate(fb, p.score, dict(p.landmarks), p.bbox, False, True, p.appearance))
-            elif self.cfg.guess_face_from_person:
+                out.append(_Candidate(fb, p.score, p.landmarks, p.bbox, False, True, p.appearance))
+            else:   # body-only detector: guess where the head is
                 out.append(_Candidate(_face_from_person(p.bbox), p.score, {}, p.bbox, True, False, p.appearance))
         return out
 
@@ -211,15 +205,10 @@ class FaceTrackPipeline:
         else:   # adapt slowly to lighting changes
             self.lock_sig = tuple(0.9 * a + 0.1 * b for a, b in zip(self.lock_sig, sig))
 
-    def lock(self, track_id: Optional[int]) -> None:
-        """Force the target to a specific person (e.g. from a UI click)."""
-        self.locked_id = track_id
-        self.lock_sig = None
-        self.follow_lost = False
-
     def reset_lock(self) -> None:
         """follow mode: forget the person; the next person seen becomes the new one."""
-        self.lock(None)
+        self.locked_id = self.lock_sig = None
+        self.follow_lost = False
 
     def set_mode(self, mode: str) -> None:
         self.cfg.mode = normalize_mode(mode)
@@ -272,21 +261,16 @@ class FaceTrackPipeline:
             ub = faces[0].bbox
             for f in faces[1:]:
                 ub = ub.union(f.bbox)
-            ds = [f.distance_m for f in faces if f.distance_m is not None]
-            group = GroupResult(len(faces), ub, aim_at(cam, ub.center), sum(ds) / len(ds) if ds else None)
-
-        def mean(xs):
-            xs = [x for x in xs if x is not None]
-            return sum(xs) / len(xs) if xs else None
+            group = GroupResult(len(faces), ub, aim_at(cam, ub.center), _mean(f.distance_m for f in faces))
 
         mode = cfg.mode
         finger = aim_at(cam, finger_px) if (finger_px is not None and mode == "tripod") else None
-        target = tbox = None
+        target = tbox = sel = None
         kind, tdist, tsize, tground, search = "none", None, None, None, 0
         if mode == "group":
             if group is not None:
                 target, kind, tdist, tbox = group.aim, "group", group.distance_m, group.bbox
-                tsize, tground = mean(f.distance_size_m for f in faces), mean(f.distance_ground_m for f in faces)
+                tsize, tground = _mean(f.distance_size_m for f in faces), _mean(f.distance_ground_m for f in faces)
         else:
             sel = self._select_follow(faces, apps) if mode == "follow" else self._select_any(faces)
             if sel is not None:
@@ -301,5 +285,5 @@ class FaceTrackPipeline:
             elif mode == "follow" and self.follow_lost:
                 kind = "lost"
                 search = 1 if self._last_yaw >= 0 else -1   # turn the way they were last seen
-        return FrameResult(timestamp, (cam.width, cam.height), faces, group, target, kind, tdist, tsize, tground,
-                           finger, mode, tbox, search)
+        return FrameResult(timestamp, faces, group, target, kind, tdist, tsize, tground,
+                           finger, mode, tbox, search, sel)

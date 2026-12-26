@@ -90,7 +90,6 @@ inline Box boxFromCenter(float cx, float cy, float w, float h) { return Box{cx -
 struct Aim {
   float u, v;            // pixel aimed at
   float dx, dy;          // offset from principal point, px (+right, +down)
-  float nx, ny;          // offset / half image size (-1..1)
   float yaw_deg, pitch_deg;
 };
 
@@ -99,7 +98,6 @@ inline Aim aimAt(const Camera &c, float u, float v) {
   float x, y;
   c.undistort(u, v, x, y);
   a.u = u; a.v = v; a.dx = u - c.cx; a.dy = v - c.cy;
-  a.nx = a.dx / (c.width / 2); a.ny = a.dy / (c.height / 2);
   a.yaw_deg = atan2f(x, 1.0f) * RAD2DEG;
   a.pitch_deg = atan2f(-y, sqrtf(x * x + 1)) * RAD2DEG;
   return a;
@@ -282,7 +280,6 @@ struct Target {
   Landmarks lm;
   bool has_person = false;
   Box person{};
-  float score = 0;
 };
 
 // Tiny single-target tracker: follow the target closest to where the last one was.
@@ -340,7 +337,6 @@ class StickyTracker {
     return dist_;
   }
   const Box &box() const { return box_; }
-  bool locked() const { return locked_; }
   bool lost() const { return lost_; }   // FOLLOW: locked person not in view
 
  private:
@@ -384,11 +380,11 @@ class AimController {
       bool lost_long = !have_seen_ || t_s - last_seen_ > cfg.lost_timeout_s;
       if (lost_long) have_prev_ = false;
       if (mode == FOLLOW && search_dir != 0 && cfg.search_yaw_dps > 0 && lost_long) {
-        float f = slew(fwd_, 0, t_s), cl = slew(climb_, 0, t_s);
-        fwd_ = f; climb_ = cl; t_ = t_s; have_t_ = true;
+        fwd_ = slew(fwd_, 0, t_s); climb_ = slew(climb_, 0, t_s);
+        t_ = t_s; have_t_ = true;
         c.valid = true; c.searching = true;
         c.yaw_rate_dps = search_dir * fminf(cfg.search_yaw_dps, cfg.max_yaw_rate_dps);
-        c.forward_mps = f; c.climb_mps = cl;
+        c.forward_mps = fwd_; c.climb_mps = climb_;
         return c;
       }
       fwd_ = climb_ = 0; t_ = t_s; have_t_ = true;

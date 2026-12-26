@@ -13,7 +13,7 @@ import time
 import cv2
 
 
-def _attempts(dev: str, width: int, height: int, fps: float, fourcc: str = ""):
+def _attempts(dev: str, width: int, height: int, fps: float, fourcc: str):
     is_file = not dev.isdigit() and not dev.startswith("/dev/")
     src = int(dev) if dev.isdigit() else dev
     if is_file:
@@ -32,9 +32,8 @@ def _attempts(dev: str, width: int, height: int, fps: float, fourcc: str = ""):
     yield "default backend, camera default format", src, cv2.CAP_ANY, {}
 
 
-def open_camera(dev: str, width: int, height: int, fps: float, log=print, tries: int = 15, fourcc: str = ""):
+def open_camera(dev: str, width: int, height: int, fps: float, log, fourcc: str = ""):
     """Return (cap, first_frame, description).  Raises RuntimeError if nothing works."""
-    dev = str(dev)
     errors = []
     for desc, src, backend, props in _attempts(dev, width, height, fps, fourcc):
         cap = cv2.VideoCapture(src, backend)
@@ -47,7 +46,7 @@ def open_camera(dev: str, width: int, height: int, fps: float, log=print, tries:
         if backend == cv2.CAP_V4L2:
             cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
         frame = None
-        for _ in range(tries):             # some cameras need a few reads to warm up
+        for _ in range(15):             # some cameras need a few reads to warm up
             ok, f = cap.read()
             if ok and f is not None and f.size:
                 frame = f

@@ -20,14 +20,16 @@ import time
 
 import cv2
 
+from ..appearance import add_signatures
 from ..camera import CameraModel
 from ..control import AimController
 from ..detectors import make_detector
 from ..draw import MODE_KEYS, draw, draw_mode_bar
-from ..appearance import add_signatures
-from ..pipeline import MODES, FaceTrackPipeline, mode_gestures
-from .common import (Outputs, add_camera_args, add_output_args, current_pose, make_flight_link, add_pipeline_args, camera_from_args,
-                     control_config_from_args, pipeline_config_from_args, result_json, run_controller)
+from ..hands import GestureEngine, try_make_hands
+from ..pipeline import FaceTrackPipeline, mode_gestures, next_mode
+from .common import (Outputs, add_camera_args, add_output_args, add_pipeline_args, camera_from_args,
+                     control_config_from_args, current_pose, make_flight_link, pipeline_config_from_args,
+                     run_controller)
 
 
 class PiCamera:
@@ -79,11 +81,10 @@ def main(argv=None) -> int:
     is_image = a.source.lower().endswith((".jpg", ".jpeg", ".png", ".bmp"))
     cap = None
     if is_image:
-        frame0 = cv2.imread(a.source)
-        if frame0 is None:
+        frame = cv2.imread(a.source)
+        if frame is None:
             print(f"cannot read {a.source}", file=sys.stderr)
             return 1
-        h, w = frame0.shape[:2]
     else:
         src = int(a.source) if a.source.isdigit() else a.source
         cap = PiCamera(a.width, a.height) if a.source == "picam" else cv2.VideoCapture(src)
@@ -92,37 +93,35 @@ def main(argv=None) -> int:
             return 1
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, a.width)
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, a.height)
-        ok, frame0 = cap.read()
+        ok, frame = cap.read()
         if not ok:
             print("camera returned no frames", file=sys.stderr)
             return 1
-        h, w = frame0.shape[:2]  # what the camera actually gives, not what we asked for
+    h, w = frame.shape[:2]  # what the camera actually gives, not what we asked for
 
     cam = camera_from_args(a, w, h)
     print(f"[facetrack] camera {cam.name or '?'}: {w}x{h}, fx={cam.fx:.1f} fy={cam.fy:.1f}, "
           f"HFOV {cam.hfov_deg:.1f}°, VFOV {cam.vfov_deg:.1f}°", file=sys.stderr)
     detect = make_detector(a.detector, a.persons, a.yunet_model)
     pipe = FaceTrackPipeline(cam, pipeline_config_from_args(a))
-    aspect = getattr(detect, "face_box_aspect", None)
-    if aspect:  # face box height differs per detector
-        pipe.cfg.distance.face_height_m = pipe.cfg.distance.face_width_m * aspect
+    # face box height differs per detector
+    pipe.cfg.distance.face_height_m = pipe.cfg.distance.face_width_m * detect.face_box_aspect
     if is_image:
         pipe.cfg.tracker.min_hits = 1
     ctl = AimController(control_config_from_args(a))
     gest = None
     if a.gestures:
-        from ..hands import GestureEngine, try_make_hands
         hands = try_make_hands(log=lambda m: print(f"[facetrack] {m}", file=sys.stderr))
         if hands is not None:
             gest = GestureEngine(hands, a.photo_dir)
 
-    n, t0, frame, writer = 0, time.time(), frame0, None
+    n, t0, writer = 0, time.time(), None
     switched_at = 0.0
     outs = Outputs(a)
     link = make_flight_link(a)
     while True:
         now = time.time() - t0
-        pose, rng = current_pose(a, pipe.cfg, link)
+        pose, rng = current_pose(pipe.cfg, link)
         dets = detect(frame)
         if pipe.cfg.mode == "follow":
             add_signatures(frame, dets)   # clothes colours: recognise the person again after a loss
@@ -135,26 +134,26 @@ def main(argv=None) -> int:
         cmd = run_controller(ctl, res, now, link)
         outs.emit(res, cmd, pose, gres, photo)
         if a.save or not a.headless:
-            vis = draw(frame.copy(), res, pipe.camera, cmd)
+            draw(frame, res, pipe.camera, cmd)
             if gest is not None:
-                gest.overlay(vis, gres, now)
-            draw_mode_bar(vis, pipe.cfg.mode, time.time() - switched_at)
+                gest.overlay(frame, gres, now)
+            draw_mode_bar(frame, pipe.cfg.mode, time.time() - switched_at)
             if a.save:
                 if a.save.lower().endswith((".mp4", ".avi")):
                     if writer is None:
                         fourcc = cv2.VideoWriter_fourcc(*("mp4v" if a.save.lower().endswith(".mp4") else "MJPG"))
                         writer = cv2.VideoWriter(a.save, fourcc, 30, (w, h))
-                    writer.write(vis)
+                    writer.write(frame)
                 else:
-                    cv2.imwrite(a.save, vis)
+                    cv2.imwrite(a.save, frame)
         if not a.headless:
-            cv2.imshow("facetrack", vis)
+            cv2.imshow("facetrack", frame)
             key = cv2.waitKey(0 if is_image else 1) & 0xFF
             if key == ord("q") or key == 27:
                 break
             new_mode = MODE_KEYS.get(key)
             if key == ord("g"):
-                new_mode = MODES[(MODES.index(pipe.cfg.mode) + 1) % len(MODES)]
+                new_mode = next_mode(pipe.cfg.mode)
             if new_mode and new_mode != pipe.cfg.mode:
                 pipe.set_mode(new_mode)
                 ctl.reset()

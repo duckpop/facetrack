@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import json
-from typing import Optional
+import socket
+import sys
 
 from ..camera import PRESETS, CameraModel
 from ..control import ControlConfig
@@ -77,11 +79,11 @@ def camera_from_args(a, width: int, height: int) -> CameraModel:
         return CameraModel.from_pixel_pitch(width, height, a.focal_mm, a.pixel_um, name="specs")
     if a.hfov or a.vfov or a.dfov:
         return CameraModel.from_fov(width, height, a.hfov, a.vfov, a.dfov, "fov")
-    p = dict(PRESETS[a.preset])
-    if "dfov_deg" in p and p.get("resize_mode") != "crop":
-        # FOV presets describe the lens; apply them to the real resolution directly.
-        return CameraModel.from_fov(width, height, p.get("hfov_deg"), p.get("vfov_deg"), p.get("dfov_deg"), a.preset)
-    return CameraModel.from_preset(a.preset, width, height)
+    p = PRESETS[a.preset]
+    if p.get("crop"):
+        return CameraModel.from_preset(a.preset, width, height)
+    # Webcam presets describe the lens; apply them to the real resolution directly.
+    return CameraModel.from_fov(width, height, dfov_deg=p["dfov_deg"], name=a.preset)
 
 
 def pipeline_config_from_args(a) -> PipelineConfig:
@@ -164,11 +166,7 @@ def add_output_args(ap: argparse.ArgumentParser) -> None:
 
 
 def csv_row(res, cmd=None, pose=None) -> list:
-    t = res.target
-    sel = None
-    if res.target_kind.startswith("face:"):
-        tid = int(res.target_kind.split(":")[1])
-        sel = next((f for f in res.faces if f.track_id == tid), None)
+    t, sel = res.target, res.target_face
     cues = {e.method: e.distance_m for e in sel.distances} if sel else {}
 
     def r(x):
@@ -185,25 +183,27 @@ def csv_row(res, cmd=None, pose=None) -> list:
                r(cmd.climb_mps if cmd else None)])
 
 
+def open_udp(spec: str):
+    """"HOST:PORT" -> (socket, address)"""
+    host, port = spec.rsplit(":", 1)
+    return socket.socket(socket.AF_INET, socket.SOCK_DGRAM), (host, int(port))
+
+
 class Outputs:
     """Sends each frame to stdout (JSON), a CSV file and/or a UDP socket."""
 
     def __init__(self, a):
-        import csv
-        import socket
         self.json = a.json
-        self.csv_file = self.csv = None
+        self.csv_file = None
         if a.csv:
             self.csv_file = open(a.csv, "w", newline="")
             self.csv = csv.writer(self.csv_file)
             self.csv.writerow(CSV_FIELDS)
-        self.udp = None
-        if a.udp:
-            host, port = a.udp.rsplit(":", 1)
-            self.udp = (socket.socket(socket.AF_INET, socket.SOCK_DGRAM), (host, int(port)))
+        self.udp = open_udp(a.udp) if a.udp else None
 
     def emit(self, res, cmd=None, pose=None, gres=None, photo=None) -> None:
-        line = result_json(res, cmd, gres, photo)
+        if self.json or self.udp:
+            line = result_json(res, cmd, gres, photo)
         if self.json:
             print(line, flush=True)
         if self.udp:
@@ -212,7 +212,7 @@ class Outputs:
                 sock.sendto(line.encode(), addr)
             except OSError:
                 pass
-        if self.csv:
+        if self.csv_file:
             self.csv.writerow(csv_row(res, cmd, pose))
             self.csv_file.flush()
 
@@ -222,15 +222,13 @@ class Outputs:
 
 
 def make_flight_link(a):
-    if not getattr(a, "mavlink", None):
+    if not a.mavlink:
         return None
     from ..flightlink import FlightLink
-    if getattr(a, "fly", False):
-        import sys
+    if a.fly:
         print("[facetrack] --fly: SENDING velocity/yaw commands to the flight controller (GUIDED mode only)",
               file=sys.stderr)
-    return FlightLink(a.mavlink, mount_tilt_down_deg=a.mount_tilt, baud=getattr(a, "mavlink_baud", 57600),
-                      fly=getattr(a, "fly", False))
+    return FlightLink(a.mavlink, mount_tilt_down_deg=a.mount_tilt, baud=a.mavlink_baud, fly=a.fly)
 
 
 def run_controller(ctl, res, now, link=None):
@@ -241,7 +239,7 @@ def run_controller(ctl, res, now, link=None):
     return cmd
 
 
-def current_pose(a, cfg, link):
+def current_pose(cfg, link):
     """(pose, forward rangefinder) for this frame: live from the FC if connected, else the flags."""
     if link is not None:
         link.poll()
