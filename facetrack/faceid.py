@@ -38,8 +38,10 @@ def clear_view(lm: dict) -> bool:
 class FaceId:
     """What follow mode recognises its person by, for each frame."""
 
-    def __init__(self, log=print):
+    def __init__(self, log=print, clothes_only: bool = False):
         self.log = log
+        if clothes_only:
+            self.net = None
 
     @cached_property
     def net(self):

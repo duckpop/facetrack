@@ -152,5 +152,5 @@ If you have a downward rangefinder, remap its `sensor_msgs/Range` topic to `alti
 A forward rangefinder remapped to `forward_range` becomes the rangefinder cue. Live data overrides `cam_height_m`/`cam_tilt_deg`,
 and anything older than 1 s is ignored.
 
-`/facetrack/cmd` is **not** connected to anything that moves the drone. Wiring it to MAVROS setpoints is a deliberate
+`/facetrack/cmd` is **not** connected to anything that moves a real drone (the [simulator](SIMULATOR.md) does use it). Wiring it to MAVROS setpoints is a deliberate
 next step, and should be done in SITL first (see LIMITATIONS.md).
