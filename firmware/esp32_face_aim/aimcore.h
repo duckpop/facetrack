@@ -2,8 +2,7 @@
 // distance estimation, target selection, rate controller).
 //
 // No Arduino or STL-container dependencies, no heap: compiles on an ESP32
-// (Arduino / ESP-IDF) and on a desktop with g++ (see ../host_test) so the
-// maths can be checked against the Python implementation.
+// (Arduino / ESP-IDF) and on a desktop with g++.
 //
 // Conventions match the Python package:
 //   pixels: origin top-left, +x right, +y down
@@ -340,7 +339,7 @@ class StickyTracker {
 };
 
 // ------------------------------------------------------------- controller
-// Port of facetrack/control.py (kept in parity by tests/test_firmware_parity.py).
+// Port of facetrack/control.py: change both together.
 enum Vertical { V_CLIMB = 0, V_GIMBAL = 1, V_OFF = 2 };
 
 struct ControlConfig {

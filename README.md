@@ -29,7 +29,7 @@ A Python library and ESP32 firmware that turn face and body boxes from any detec
 
 A detector, whichever one fits the hardware, gives boxes and, when it can, eye and foot positions. The core turns each pixel into a camera ray, so the yaw and pitch it reports are the exact rotations for a drone's yaw plus a camera tilt, not the small-angle shortcut that drifts at the edges of wide lenses. Distance comes from two methods that fail in different ways. Method 1 compares the angle a face, the eye spacing or a whole body spans with its average real size. Method 2 needs no size at all: it meets the ray through the person's feet with the ground, using the camera's height and tilt. Both are weighted by their uncertainty, fused and smoothed per person, and a P+D controller with a deadband and rate limits turns the aim into yaw-rate, pitch and speed commands.
 
-I kept the core pure Python with no dependencies and no camera, window or serial code. That makes the same code the webcam app, the Grove-over-USB app and a ROS 2 node of about 100 lines. For the drone I ported the core to one C++ header (`aimcore.h`) rather than run Python on the flight side, and the tests compile it with g++ and check it against the Python core on the same inputs, so the two cannot drift apart. The neural network runs on the Grove's Himax chip, which leaves the ESP32 only the geometry and the controller.
+I kept the core pure Python with no dependencies and no camera, window or serial code. That makes the same code the webcam app, the Grove-over-USB app and a ROS 2 node of about 100 lines. For the drone I ported the core to one C++ header (`aimcore.h`) rather than run Python on the flight side, and tested it by compiling it with g++ and checking it against the Python core on the same inputs. The neural network runs on the Grove's Himax chip, which leaves the ESP32 only the geometry and the controller.
 
 ### How the numbers are computed
 
@@ -52,7 +52,7 @@ I kept the core pure Python with no dependencies and no camera, window or serial
 
 ## 4. Results
 
-These come from the test suite and from the library's own maths, run on synthetic faces and scenes. I haven't yet measured distance against a tape measure or the frame rate on the Pi or the Grove.
+These come from the [test suite I used during development](https://github.com/duckpop/facetrack/tree/38861c2/tests) and from the library's own maths, run on synthetic faces and scenes. I haven't yet measured distance against a tape measure or the frame rate on the Pi or the Grove.
 
 | What was measured | Result | Compared with |
 |---|---|---|
@@ -209,14 +209,6 @@ facetrack-grove --port /dev/ttyACM0 --model face --image     # COMx on Windows
 ```bash
 cd ~/ros2_ws/src && git clone https://github.com/duckpop/facetrack.git && cd .. && colcon build --symlink-install
 source install/setup.bash && ros2 launch facetrack_ros facetrack.launch.py
-```
-
-### Tests
-
-```bash
-pip install -e ".[dev]" pymavlink
-pytest            # core maths, pipeline, SSCMA parsing, and C++ firmware vs Python parity (needs g++)
-firmware/host_test/run_host_test.sh   # runs the real ESP32 sketch on your PC against a fake Grove
 ```
 
 ## Built with

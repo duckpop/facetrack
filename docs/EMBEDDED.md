@@ -102,6 +102,5 @@ Each JSON line then includes `method1_size_m`, `method2_ground_m`, `ground_dista
 so after losing its person it only takes someone back when exactly one person is in view. Hand gestures need a
 camera image and a hand model, so they don't run on the Grove/ESP32.
 
-`firmware/host_test/` compiles the real sketch on a PC against a fake Grove module and checks the
-MAVLink bytes with pymavlink (`pytest tests/test_firmware_parity.py`).
+The sketch was tested on a PC against a fake Grove module, with its MAVLink bytes checked by pymavlink.
 This project has not been compiled with the ESP32 toolchain or flown yet. Bench-test first (see LIMITATIONS).

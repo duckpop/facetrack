@@ -4,4 +4,3 @@ __pycache__/
 build/
 camera.json
 frames/
-.pytest_cache/
