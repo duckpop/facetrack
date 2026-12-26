@@ -2,7 +2,7 @@
 
 ## 0. In short
 
-A face-tracking library that tells a drone or camera gimbal how far away each person is and how far to turn to keep them centred. It runs in Python on a laptop, Raspberry Pi or ROS 2, and in C++ on an ESP32 beside a Grove Vision AI V2 camera. On synthetic test faces its distance cues are within 2% of the truth.
+A face-tracking library that tells a drone or camera gimbal how far away each person is and how far to turn to keep them centred. It runs in Python on a laptop, Raspberry Pi or ROS 2, and in C++ on an ESP32 beside a Grove Vision AI V2 camera. In follow mode it recognises its person by face, and five hand signs switch modes, take photos and record video. On synthetic test faces its distance cues are within 2% of the truth.
 
 ## 1. The problem
 
@@ -21,7 +21,8 @@ A Python library and ESP32 firmware that turn face and body boxes from any detec
 - Exact yaw and pitch angles from a camera model built from a calibration, the lens specs or just a field of view
 - A webcam app with JSON, CSV and UDP output, a ROS 2 package and a follow mode for a Raspberry Pi on the drone
 - Firmware for a XIAO ESP32S3 that reads a Grove Vision AI V2 over I2C and sends MAVLink to ArduPilot (off by default)
-- Hand gestures: a fist switches to tripod mode (or group mode with several people), thumbs up makes it follow you, two fingers start or stop a video, an open palm takes a photo, and pointing brings your finger into the shot
+- Face recognition in follow mode, so it stays with one person even next to someone dressed the same, and takes them back after losing them ([how](#face-recognition-in-follow-mode))
+- [Five hand signs](#hand-signs): a fist switches to tripod mode (or group mode with several people), thumbs up makes it follow you, two fingers start or stop a video, an open palm takes a photo, and pointing brings your finger into the shot
 
 ## 3. How it works
 
@@ -50,6 +51,17 @@ I kept the core pure Python with no dependencies and no camera, window or serial
 
 `distance_m` is the best overall value: method 1, method 2 and the rangefinder, each weighted by its uncertainty. `cues` lists every individual measurement. All distances are smoothed over time per tracked person.
 
+### Face recognition in follow mode
+
+![Follow mode in four steps: lock onto a person and learn their face, check the face once a second, turn and search when they are lost, and take them back after two face matches in a row.](docs/images/face-recognition.svg)
+
+Follow mode has to stay with one person, and clothes alone can't do that: two people in the same jacket look alike. So it uses OpenCV's SFace model, which turns a face into 128 numbers that stay close together for one person and far apart for different people.
+
+- **Clothes are the fallback.** They decide only when the face can't be judged: under about 21 pixels wide, in profile, or without the YuNet and SFace models.
+- **Nothing is saved.** The face is learned at the start of each lock, kept in memory only, and forgotten on `r`, a mode change or exit.
+- **It needs a camera image**, so it runs on the laptop, the Raspberry Pi and ROS 2. The SFace model (37 MB) doesn't fit on the Grove: over USB the Grove app uses clothes colours (with `--image`), and the ESP32 takes someone back only when exactly one person is in view.
+- **It is not a security check.** A photo of you passes, and close relatives, masks, sunglasses and motion blur make faces harder to tell apart.
+
 ## 4. Results
 
 These come from the [test suite I used during development](https://github.com/duckpop/facetrack/tree/38861c2/tests) and from the library's own maths, run on synthetic faces and scenes. I haven't yet measured distance against a tape measure or the frame rate on the Pi or the Grove.
@@ -59,16 +71,26 @@ These come from the [test suite I used during development](https://github.com/du
 | Distance from face width and from eye spacing, on synthetic faces | within 2% | the true distance the face was drawn at |
 | Ground-plane distance (method 2), on a synthetic scene | within 1% | the true distance |
 | ESP32 C++ core against the Python core | the same results within 0.02%, angles within 0.002° | the Python core on the same inputs |
-| Test suite | 53 passed, 3 skipped (pymavlink and the gesture test model not installed) | 56 tests |
+| Test suite (since removed from the repo, linked above) | 53 passed, 3 skipped (pymavlink and the gesture test model not installed) | 56 tests |
 | Face-width distance at 4 m when the box is 1 pixel off | −2.8% to +3.0% on a 1280×720 webcam, −9.1% to +11.1% on the Grove's 192×192 input | the two cameras against each other |
 
 ![The distance error from the face-width cue when the detector's box is 1 pixel too narrow or too wide, for a 1280×720 webcam and the Grove's 192×192 model input.](docs/images/pixel-error.png)
 
-The maths and the C++ port agree with the truth and with each other. The chart shows why the second method matters on the Grove: at its small input, one pixel moves the face-width estimate by about 10% at 4 m, and past about 7.9 m the face is under 4 pixels wide and the cue is skipped. (The chart uses the 62° OV5647 Grove preset and a 70° webcam; a wider lens makes it worse.) Next I'll measure distance error against a tape measure from 2 to 10 m, and frames per second on the laptop, the Pi and the Grove.
+The maths and the C++ port agree with the truth and with each other. The chart shows why the second method matters on the Grove: at its small input, one pixel moves the face-width estimate by about 10% at 4 m, and past about 7.9 m the face is under 4 pixels wide and the cue is skipped. (The chart uses the 62° OV5647 Grove preset and a 70° webcam; a wider lens makes it worse.) **Face recognition** was tested separately, on 640×480 scenes put together from still photos of public figures (the LFW dataset), 48 runs each way ([details](https://github.com/duckpop/facetrack/pull/2)):
+
+| What happened | Clothes only | With faces |
+|---|---|---|
+| Followed a different person in identical clothes (lower is better) | 48 of 48 | 1 of 48 |
+| Took its person back in different clothes | 0 of 48 | 48 of 48 |
+| Let go after being swapped with a look-alike | 0 of 48 | 47 of 48 |
+
+**Hand signs** were tested with the real hand model on clips made from photos: the fist, thumbs up and two fingers were recognised at the size they have from 1.5 to 5 m away, and with two people 3 m away a fist gave group mode and a thumbs up followed the person who showed it ([details](https://github.com/duckpop/facetrack/pull/3)).
+
+Next I'll measure distance error against a tape measure from 2 to 10 m, and frames per second on the laptop, the Pi and the Grove.
 
 ## 5. What I learned and what's next
 
-Distance was the hard part: a face box alone is a weak cue, especially at 192×192, which is why the size-free ground-plane method and the uncertainty weighting exist. Writing the C++ port against parity tests from the start made the drone side far easier to trust than testing it in the air. Not tested yet: a live webcam with YuNet, the real Grove module, the ESP32 toolchain, ArduPilot SITL and any flight. Those come next, in that order, before anything flies.
+Distance was the hard part: a face box alone is a weak cue, especially at 192×192, which is why the size-free ground-plane method and the uncertainty weighting exist. Writing the C++ port against parity tests from the start made the drone side far easier to trust than testing it in the air. Not tested yet: face recognition and hand signs on a live camera or a Raspberry Pi, a live webcam with YuNet, the real Grove module, the ESP32 toolchain, ArduPilot SITL and any flight. Those come next, in that order, before anything flies.
 
 ## Run it yourself
 
@@ -96,7 +118,8 @@ facetrack-webcam --persons                 # add the body detector -> body-heigh
 facetrack-webcam --persons --cam-height 1.1 --cam-tilt 10   # camera on a tripod: enables method 2
 facetrack-webcam --persons --mavlink udp:127.0.0.1:14550    # live height/attitude from a drone or ArduPilot SITL
 facetrack-webcam --mode group              # aim at the middle of everyone
-facetrack-webcam --gestures                 # control it with your hands, see below (needs mediapipe, see docs/ROS2.md)
+facetrack-webcam --gestures                # control it with your hands, see "Hand signs" (needs mediapipe)
+facetrack-webcam --gestures --photo-dir ~/shots   # where photos and videos go (default ~/facetrack_photos)
 facetrack-webcam --mode follow --follow-distance 5 --follow-speed 0.3   # follow one person, slowly
 facetrack-webcam --json --headless         # just print results (pipe into anything)
 facetrack-webcam --source clip.mp4 --save out.mp4
@@ -108,21 +131,42 @@ facetrack-webcam --source photo.jpg --save out.jpg
 | Mode | Who it tracks | How the drone moves | Hand gestures |
 |---|---|---|---|
 | `follow` | the **first person it sees**, and nobody else. If they leave, it waits for them; it recognises them again **by their face**, or by the colours of their clothes when the face is too small or turned away | turns, goes up/down, and moves **slowly** forward/back to keep `--follow-distance` (default 4 m, top speed 0.5 m/s). When the person is lost it **turns on the spot** toward where they were last seen until it finds them | **fist** only |
-| `tripod` (default) | one person, whoever is there (keeps the same one while visible) | turns and goes up/down only, never forward/back | **point**: your fingertip counts like a second person, so the camera centres the box around you *and* your finger. A finger with no person = no tracking. Plus all the held gestures below |
-| `group` | everyone: centres the box around all faces | turns and goes up/down only | all the held gestures below |
-
-Hold a gesture for about 0.6 s and it happens once; change your hand before doing it again.
-
-| Gesture | What it does | Works in |
-|---|---|---|
-| **fist**, held up | with one person in view, switches to tripod mode; with two or more, to group mode. Either way the drone stops moving forward and back, but keeps turning and going up/down | every mode |
-| **thumbs up** | follows the person who shows it | tripod, group |
-| **two fingers** (victory sign) | starts a video, and stops it the next time (a running video keeps going when the mode changes) | tripod, group |
-| **open palm** | takes a photo | tripod, group |
-
-One person's fist is enough for a group, and somebody who appears for less than half a second isn't counted. Thumbs up follows whoever shows it. Close to the camera anyone's fist counts; past about 1.5 m follow mode only sees the hands of the person it follows. The fist is not an emergency stop: the drone still turns and climbs in tripod and group mode, and the hand model can miss it, so keep the RC switch at hand.
+| `tripod` (default) | one person, whoever is there (keeps the same one while visible) | turns and goes up/down only, never forward/back | **point**: your fingertip counts like a second person, so the camera centres the box around you *and* your finger. A finger with no person = no tracking. Plus all the held [hand signs](#hand-signs) |
+| `group` | everyone: centres the box around all faces | turns and goes up/down only | all the held [hand signs](#hand-signs) |
 
 Switch instantly with keys **1** (follow), **2** (tripod), **3** (group) in the window (a bar at the top shows the active mode), `--mode follow|tripod|group` at start, `MODE FOLLOW` on the ESP32's USB serial, or `ros2 topic pub --once /facetrack/set_mode std_msgs/msg/String "{data: follow}"` in ROS 2. **R** (or `RESET`, or `/facetrack/reset_lock`) makes follow mode forget its person and lock onto the next one. Follow mode is meant to run on a Raspberry Pi on the drone: see [docs/RASPBERRY_PI.md](docs/RASPBERRY_PI.md).
+
+### Hand signs
+
+![The five hand signs, what each does and the modes it works in. Fist: tripod mode with one person in view, group mode with two or more, in every mode. Thumbs up: follow whoever shows it. Two fingers: start or stop a video. Open palm: take a photo. Point: the fingertip joins the shot, tripod mode only.](docs/images/hand-signs.svg)
+
+| Sign | What it does | Works in |
+|---|---|---|
+| **fist**, held up | with one person in view, switches to tripod mode; with two or more, to group mode. Either way the drone stops moving forward and back, but keeps turning and going up/down | every mode |
+| **thumbs up** | switches to follow mode, locked onto the person who shows it | tripod, group |
+| **two fingers** (victory sign) | starts a video, and stops it the next time. A running video keeps going when the mode changes, so in follow mode make a fist first, then stop it | tripod, group |
+| **open palm** | takes a photo | tripod, group |
+| **point** (index finger) | your fingertip counts like a second person, so the camera centres you and your finger. No hold needed | tripod |
+
+Hold a sign for about 0.6 s and it happens once; change your hand before doing it again. Photos, and starting or stopping a video, are at least 3 s apart. Both are saved to `~/facetrack_photos` without the boxes drawn on them.
+
+![Switching modes by hand: a fist goes to tripod mode with one person in view and to group mode with two or more, from any mode. A thumbs up goes from tripod or group mode to follow mode.](docs/images/mode-switching.svg)
+
+One person's fist is enough for a group, and somebody who appears for less than half a second isn't counted. Close to the camera anyone's fist counts; past about 1.5 m follow mode only sees the hands of the person it follows.
+
+> **The fist is not an emergency stop.** The drone still turns and climbs in tripod and group mode, and the hand model can miss a sign, so keep the RC switch at hand.
+
+Hand signs run in the webcam app (`--gestures`) and in ROS 2 (on by default once mediapipe is installed), not on the Grove or the ESP32. For the webcam app, install MediaPipe in the same environment. The `--no-deps` matters, because it stops pip from replacing your OpenCV:
+
+```bash
+sudo apt install libegl1 libgles2          # Ubuntu
+pip install --no-deps mediapipe
+pip install absl-py certifi "flatbuffers~=25.9" sounddevice matplotlib
+facetrack-download-models                  # includes the hand model
+facetrack-webcam --gestures
+```
+
+For ROS 2, see [docs/ROS2.md](docs/ROS2.md#hand-gestures).
 
 ### Where it runs
 
@@ -177,6 +221,17 @@ Webcams don't report their lens FOV to the computer, so no program can read it a
          "climb_mps": 0.17, "searching": false}}
 ```
 
+Some fields appear only when they apply:
+
+| Field | When it is there |
+|---|---|
+| `recognised_by` | follow mode, after finding its person again: `"face"` or `"clothes"` |
+| `search` | follow mode, person lost: `"left"` or `"right"`, the way it turns to look for them |
+| `gestures` | with hand signs on: the signs in view, such as `["fist"]` |
+| `finger` | tripod mode, pointing: the fingertip's pixel position, yaw and pitch |
+| `photo` | the path, on the frame a photo is taken |
+| `video` | the path, for as long as a video is recording |
+
 ### Easy formats for testing and flying
 
 | Flag / tool | What you get |
@@ -225,4 +280,4 @@ source install/setup.bash && ros2 launch facetrack_ros facetrack.launch.py
 
 ## Built with
 
-Python, OpenCV, NumPy, C++ on the ESP32 (Arduino), Grove Vision AI V2 (SSCMA), MAVLink, ArduPilot, ROS 2, MediaPipe
+Python, OpenCV (YuNet, SFace), NumPy, C++ on the ESP32 (Arduino), Grove Vision AI V2 (SSCMA), MAVLink, ArduPilot, ROS 2, MediaPipe
