@@ -76,7 +76,9 @@ These come from the [test suite I used during development](https://github.com/du
 
 ![The distance error from the face-width cue when the detector's box is 1 pixel too narrow or too wide, for a 1280×720 webcam and the Grove's 192×192 model input.](docs/images/pixel-error.png)
 
-The maths and the C++ port agree with the truth and with each other. The chart shows why the second method matters on the Grove: at its small input, one pixel moves the face-width estimate by about 10% at 4 m, and past about 7.9 m the face is under 4 pixels wide and the cue is skipped. (The chart uses the 62° OV5647 Grove preset and a 70° webcam; a wider lens makes it worse.) **Face recognition** was tested separately, on 640×480 scenes put together from still photos of public figures (the LFW dataset), 48 runs each way ([details](https://github.com/duckpop/facetrack/pull/2)):
+The maths and the C++ port agree with the truth and with each other. The chart shows why the second method matters on the Grove: at its small input, one pixel moves the face-width estimate by about 10% at 4 m, and past about 7.9 m the face is under 4 pixels wide and the cue is skipped. (The chart uses the 62° OV5647 Grove preset and a 70° webcam; a wider lens makes it worse.)
+
+**Face recognition** was tested separately, on 640×480 scenes put together from still photos of public figures (the LFW dataset), 48 runs each way ([details](https://github.com/duckpop/facetrack/pull/2)):
 
 | What happened | Clothes only | With faces |
 |---|---|---|
