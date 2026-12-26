@@ -63,7 +63,7 @@ For true ranging, add a forward rangefinder (ToF/LiDAR, used automatically as th
 
 ## What has and hasn't been tested
 
-Tested (`pytest`, 56 tests):
+Tested during development ([56 tests, kept in the git history](https://github.com/duckpop/facetrack/tree/38861c2/tests)):
 
 * Camera model maths: the FOV, sensor and pixel-pitch builders, crop/scale, and distortion inversion.
 * Angle and distance maths, using synthetic faces with known 3D positions (methods recover the truth within 2 %).

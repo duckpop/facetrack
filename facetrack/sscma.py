@@ -18,12 +18,21 @@ The parser is pure Python so it can also run on a Pi / companion computer.
 from __future__ import annotations
 
 import json
-from typing import Dict, List, Optional, Sequence, Tuple
+import time
+from typing import Dict, List, Optional, Tuple
 
 from .types import BBox, Detection
 
 # COCO-17 keypoint order used by the YOLOv8-pose style models on SenseCraft.
 COCO17 = {0: "nose", 1: "left_eye", 2: "right_eye", 3: "left_ear", 4: "right_ear"}
+
+# What the Grove runs -> (target id -> label, label for every other id), for parse_invoke.
+LABELS = {
+    "face": ({}, "face"),
+    "person": ({}, "person"),
+    "pose": ({0: "person"}, "person"),
+    "coco": ({0: "person"}, "ignore"),
+}
 
 
 def parse_invoke(
@@ -37,7 +46,7 @@ def parse_invoke(
     labels: target id -> "face" / "person" / anything else (ignored by the
     pipeline).  With a single-class face model leave it None.
     """
-    data = msg.get("data", {}) if isinstance(msg, dict) else {}
+    data = msg.get("data", {})
     labels = labels or {}
     dets: List[Detection] = []
     for b in data.get("boxes", []) or []:
@@ -59,7 +68,7 @@ def parse_invoke(
 
 
 def iter_json_objects(buf: str):
-    """Yield (obj, rest) for complete JSON objects in a serial text buffer."""
+    """Yield (obj, end index) for complete JSON objects in a serial text buffer."""
     depth, start, in_str, esc = 0, None, False, False
     for i, ch in enumerate(buf):
         if in_str:
@@ -78,12 +87,11 @@ def iter_json_objects(buf: str):
             depth += 1
         elif ch == "}" and depth:
             depth -= 1
-            if depth == 0 and start is not None:
+            if depth == 0:
                 try:
                     yield json.loads(buf[start:i + 1]), i + 1
                 except json.JSONDecodeError:
                     pass
-                start = None
 
 
 class SSCMASerial:  # pragma: no cover - needs hardware
@@ -98,19 +106,21 @@ class SSCMASerial:  # pragma: no cover - needs hardware
         self.ser.write((cmd.strip() + "\r").encode())
 
     def start(self, with_image: bool = False) -> None:
+        self.stop()
+        time.sleep(0.2)
         # -1 = run forever, 0 = report every frame, 1 = results only
         self.send(f"AT+INVOKE=-1,0,{0 if with_image else 1}")
 
     def stop(self) -> None:
         self.send("AT+BREAK")
 
-    def read_events(self) -> Sequence[dict]:
-        chunk = self.ser.read(self.ser.in_waiting or 1)
-        if chunk:
-            self.buf += chunk.decode(errors="ignore")
+    def read_invokes(self) -> List[dict]:
+        """The inference results (INVOKE events) that have arrived since the last call."""
+        self.buf += self.ser.read(self.ser.in_waiting or 1).decode(errors="ignore")
         out, cut = [], 0
         for obj, end in iter_json_objects(self.buf):
-            out.append(obj)
+            if obj.get("name") == "INVOKE" and obj.get("type") == 1:
+                out.append(obj)
             cut = end
         self.buf = self.buf[cut:][-200000:]
         return out

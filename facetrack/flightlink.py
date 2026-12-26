@@ -14,6 +14,7 @@ Sources, best first:
 from __future__ import annotations
 
 import math
+import os
 import time
 from typing import Optional
 
@@ -22,12 +23,11 @@ from .geometry import CameraPose, pose_from_flight_controller
 MAV_SENSOR_ROTATION_NONE = 0        # forward
 MAV_SENSOR_ROTATION_PITCH_270 = 25  # down
 STALE_S = 1.0
+TARGET_SYSTEM = 1                   # the flight controller
 
 
 class FlightLink:  # pragma: no cover - needs a vehicle or SITL
-    def __init__(self, url: str, mount_tilt_down_deg: float = 0.0, baud: int = 57600, fly: bool = False,
-                 target_system: int = 1):
-        import os
+    def __init__(self, url: str, mount_tilt_down_deg: float = 0.0, baud: int = 57600, fly: bool = False):
         os.environ.setdefault("MAVLINK20", "1")   # gimbal-manager messages are MAVLink 2 only
         from pymavlink import mavutil
         self.mavutil = mavutil
@@ -35,7 +35,6 @@ class FlightLink:  # pragma: no cover - needs a vehicle or SITL
         self.mount = mount_tilt_down_deg
         self.v = {}
         self.fly = fly
-        self.target_system = target_system
         self._t0 = time.time()
 
     def send_command(self, cmd) -> None:
@@ -43,17 +42,15 @@ class FlightLink:  # pragma: no cover - needs a vehicle or SITL
         in GUIDED mode only and stops by itself ~3 s after commands stop.  Only with fly=True."""
         if not self.fly:
             return
-        ok = cmd is not None and cmd.valid
-        vx = cmd.forward_mps if ok else 0.0
-        vz = -cmd.climb_mps if ok else 0.0          # NED: +z is down
-        yaw_rate = math.radians(cmd.yaw_rate_dps) if ok else 0.0
+        # an invalid command is all zeros: hover
         mav = self.m.mav
         mav.set_position_target_local_ned_send(
-            int((time.time() - self._t0) * 1000) & 0xFFFFFFFF, self.target_system, 1,
+            int((time.time() - self._t0) * 1000) & 0xFFFFFFFF, TARGET_SYSTEM, 1,
             self.mavutil.mavlink.MAV_FRAME_BODY_OFFSET_NED, 0x05C7,   # 1479: velocity + yaw rate
-            0, 0, 0, vx, 0, vz, 0, 0, 0, 0, yaw_rate)
-        if ok and cmd.pitch_rate_dps:
-            mav.gimbal_manager_set_pitchyaw_send(self.target_system, 1, 0, 0, float("nan"), float("nan"),
+            0, 0, 0, cmd.forward_mps, 0, -cmd.climb_mps,   # NED: +z is down
+            0, 0, 0, 0, math.radians(cmd.yaw_rate_dps))
+        if cmd.pitch_rate_dps:
+            mav.gimbal_manager_set_pitchyaw_send(TARGET_SYSTEM, 1, 0, 0, float("nan"), float("nan"),
                                                  math.radians(cmd.pitch_rate_dps), float("nan"))
 
     def _set(self, k, val):
@@ -85,12 +82,10 @@ class FlightLink:  # pragma: no cover - needs a vehicle or SITL
                 w, x, y, z = msg.q
                 self._set("gimbal_pitch", math.degrees(math.asin(max(-1.0, min(1.0, 2 * (w * y - z * x))))))
 
-    def height_m(self) -> Optional[float]:
-        agl = self._get("agl")
-        return agl if agl is not None else self._get("rel_alt")
-
     def pose(self) -> Optional[CameraPose]:
-        h = self.height_m()
+        h = self._get("agl")
+        if h is None:
+            h = self._get("rel_alt")
         if h is None or self._get("pitch") is None:
             return None
         return pose_from_flight_controller(h, self._get("pitch"), self._get("roll"), self.mount,

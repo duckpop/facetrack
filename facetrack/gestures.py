@@ -12,8 +12,8 @@ middle 9-12; ring 13-16; pinky 17-20.  Coordinates in pixels.
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass, field
+from math import dist
 from typing import List, Optional, Sequence, Tuple
 
 from .types import Point
@@ -24,9 +24,7 @@ FINGERS = {"index": (5, 6, 7, 8), "middle": (9, 10, 11, 12), "ring": (13, 14, 15
 @dataclass
 class Hand:
     landmarks: List[Point]          # 21 (x, y) pixels
-    handedness: str = ""            # "Left" / "Right" as reported by the model
     label: str = ""                 # model's gesture label, e.g. "Open_Palm", "Pointing_Up", "None"
-    score: float = 1.0
 
 
 @dataclass
@@ -41,14 +39,9 @@ class GestureConfig:
 class GestureResult:
     hands: List[Hand] = field(default_factory=list)
     gestures: List[str] = field(default_factory=list)   # per hand: "point", "open_palm" or ""
-    pointing: bool = False
-    finger_px: Optional[Point] = None                    # smoothed tip of the pointing index finger
+    finger_px: Optional[Point] = None                    # smoothed tip of the pointing index finger, if any
     photo: bool = False                                  # True on the frame a photo should be taken
     palm_progress: float = 0.0                           # 0..1 while an open palm is being held
-
-
-def _d(a: Point, b: Point) -> float:
-    return math.hypot(a[0] - b[0], a[1] - b[1])
 
 
 def finger_extended(lm: Sequence[Point], finger: str) -> bool:
@@ -56,15 +49,15 @@ def finger_extended(lm: Sequence[Point], finger: str) -> bool:
     joints roughly in a line."""
     mcp, pip, dip, tip = (lm[i] for i in FINGERS[finger])
     wrist = lm[0]
-    if _d(wrist, tip) < _d(wrist, pip) * 1.15:
+    if dist(wrist, tip) < dist(wrist, pip) * 1.15:
         return False
-    seg = _d(mcp, pip) + _d(pip, dip) + _d(dip, tip)
-    return seg > 0 and _d(mcp, tip) / seg > 0.85
+    seg = dist(mcp, pip) + dist(pip, dip) + dist(dip, tip)
+    return seg > 0 and dist(mcp, tip) / seg > 0.85
 
 
 def finger_curled(lm: Sequence[Point], finger: str) -> bool:
     mcp, pip, dip, tip = (lm[i] for i in FINGERS[finger])
-    return _d(lm[0], tip) < _d(lm[0], pip) * 1.05 or _d(mcp, tip) < _d(mcp, pip) * 1.2
+    return dist(lm[0], tip) < dist(lm[0], pip) * 1.05 or dist(mcp, tip) < dist(mcp, pip) * 1.2
 
 
 def classify(hand: Hand) -> str:
@@ -96,20 +89,17 @@ class GestureTracker:
         res = GestureResult(hands=hands, gestures=[classify(hd) for hd in hands])
 
         # ---- pointing (first pointing hand wins)
-        idx = None
-        if "point" in allow:
-            idx = next((i for i, g in enumerate(res.gestures) if g == "point"), None)
-        self._point_count = self._point_count + 1 if idx is not None else 0
-        if idx is not None and self._point_count >= cfg.point_frames:
-            tip = hands[idx].landmarks[8]
+        hand = next((hd for hd, g in zip(hands, res.gestures) if g == "point"), None) if "point" in allow else None
+        self._point_count = self._point_count + 1 if hand else 0
+        if hand and self._point_count >= cfg.point_frames:
+            tip = hand.landmarks[8]
             tip = (min(max(tip[0], 0.0), w - 1.0), min(max(tip[1], 0.0), h - 1.0))
             a = cfg.smooth
             self._spot = tip if self._spot is None else (a * tip[0] + (1 - a) * self._spot[0],
                                                          a * tip[1] + (1 - a) * self._spot[1])
-            res.pointing = True
-            res.finger_px = self._spot
-        if not res.pointing:
+        else:
             self._spot = None
+        res.finger_px = self._spot
 
         # ---- open palm -> photo
         if "photo" in allow and "open_palm" in res.gestures:

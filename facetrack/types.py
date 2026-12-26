@@ -13,7 +13,7 @@ Conventions
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
 Point = Tuple[float, float]
@@ -70,14 +70,6 @@ class BBox:
         return BBox(self.x * sx, self.y * sy, self.w * sx, self.h * sy)
 
 
-# Landmark names understood by the distance/centre code.  Detectors should map
-# their own outputs onto these names (left/right are from the *person's* view
-# for YuNet/COCO; the code only uses the distance between the two eyes so the
-# handedness does not matter).
-LANDMARK_NAMES = (
-    "left_eye", "right_eye", "nose", "mouth_left", "mouth_right",
-    "left_ear", "right_ear",
-)
 
 
 @dataclass
@@ -86,6 +78,9 @@ class Detection:
 
     label: "face" or "person".  A person detection may carry landmarks (e.g.
     from a pose model) from which a face is derived.
+
+    landmarks understood: left_eye, right_eye, nose, left_ear, right_ear (left/right
+    are the *person's*, but only distances between them are used).
     """
 
     bbox: BBox
@@ -110,7 +105,6 @@ class Aim:
 
     center_px: Point
     offset_px: Point          # (dx, dy) from the image's principal point; +x right, +y down
-    offset_norm: Point        # offset divided by half the image size -> roughly -1..1
     yaw_deg: float            # + = turn right
     pitch_deg: float          # + = tilt up
     direction: str            # human readable, e.g. "right 12.3°, up 4.0°"
@@ -144,7 +138,6 @@ class GroupResult:
 @dataclass
 class FrameResult:
     timestamp: float
-    image_size: Tuple[int, int]
     faces: List[FaceResult]
     group: Optional[GroupResult]
     target: Optional[Aim]            # the aim the controller should follow
@@ -156,6 +149,4 @@ class FrameResult:
     mode: str = "tripod"                               # follow | tripod | group
     target_bbox: Optional[BBox] = None                 # the box being centred
     search_dir: int = 0                                # follow mode, target lost: +1 turn right, -1 left
-
-    def to_dict(self) -> dict:
-        return asdict(self)
+    target_face: Optional[FaceResult] = None           # the followed person (None in group mode)

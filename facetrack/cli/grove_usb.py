@@ -22,19 +22,12 @@ import os
 import sys
 import time
 
-from ..camera import CameraModel
 from ..control import AimController
 from ..pipeline import FaceTrackPipeline
-from ..sscma import SSCMASerial, parse_invoke
-from .common import (Outputs, add_camera_args, add_output_args, current_pose, make_flight_link, add_pipeline_args, camera_from_args,
-                     control_config_from_args, pipeline_config_from_args, result_json, run_controller)
-
-LABELS = {
-    "face": ({}, "face"),
-    "person": ({}, "person"),
-    "pose": ({0: "person"}, "person"),
-    "coco": ({0: "person"}, "ignore"),
-}
+from ..sscma import LABELS, SSCMASerial, parse_invoke
+from .common import (Outputs, add_camera_args, add_output_args, add_pipeline_args, camera_from_args,
+                     control_config_from_args, current_pose, make_flight_link, pipeline_config_from_args,
+                     run_controller)
 
 
 def main(argv=None) -> int:
@@ -53,21 +46,19 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
 
     mw, mh = (int(v) for v in a.model_size.lower().split("x"))
-    cam: CameraModel = camera_from_args(a, mw, mh)
+    cam = camera_from_args(a, mw, mh)
     pipe = FaceTrackPipeline(cam, pipeline_config_from_args(a))
     ctl = AimController(control_config_from_args(a))
     labels, default = LABELS[a.model]
     if a.save_frames:
         os.makedirs(a.save_frames, exist_ok=True)
-    cv2 = np = None
-    if a.image:
-        import cv2  # noqa: F811
-        import numpy as np  # noqa: F811
+    if a.image:   # OpenCV is only needed for the preview window
+        import cv2
+        import numpy as np
+        from ..appearance import add_signatures
         from ..draw import draw
 
     dev = SSCMASerial(a.port, a.baud)
-    dev.stop()
-    time.sleep(0.2)
     dev.start(with_image=a.image or bool(a.save_frames))
     print(f"[facetrack] Grove model coords {mw}x{mh}, HFOV {cam.hfov_deg:.1f}°", file=sys.stderr)
     t0, n = time.time(), 0
@@ -76,9 +67,7 @@ def main(argv=None) -> int:
     link = make_flight_link(a)
     try:
         while True:
-            for ev in dev.read_events():
-                if ev.get("name") != "INVOKE" or ev.get("type") != 1:
-                    continue
+            for ev in dev.read_invokes():
                 dets, res_wh = parse_invoke(ev, labels, default)
                 img_b64 = ev.get("data", {}).get("image")
                 frame = None
@@ -87,22 +76,22 @@ def main(argv=None) -> int:
                     if a.save_frames:
                         with open(os.path.join(a.save_frames, f"f{n:05d}.jpg"), "wb") as fh:
                             fh.write(raw)
-                    if cv2 is not None:
+                    if a.image:
                         frame = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
                         if res_wh is None and frame is not None:
                             res_wh = (frame.shape[1], frame.shape[0])
                 if res_wh and res_wh != (pipe.camera.width, pipe.camera.height):
                     pipe.set_camera(camera_from_args(a, *res_wh))
                 now = time.time() - t0
-                pose, rng = current_pose(a, pipe.cfg, link)
+                pose, rng = current_pose(pipe.cfg, link)
                 if frame is not None and pipe.cfg.mode == "follow":
-                    from ..appearance import add_signatures
                     add_signatures(frame, dets)   # with --image: recognise the followed person by clothes
                 res = pipe.process(dets, now, pose, rng)
                 cmd = run_controller(ctl, res, now, link)
                 outs.emit(res, cmd, pose)
                 if frame is not None:
-                    cv2.imshow("grove", cv2.resize(draw(frame, res, pipe.camera, cmd), None, fx=2, fy=2))
+                    draw(frame, res, pipe.camera, cmd)
+                    cv2.imshow("grove", cv2.resize(frame, None, fx=2, fy=2))
                     if cv2.waitKey(1) & 0xFF == ord("q"):
                         return 0
                 n += 1

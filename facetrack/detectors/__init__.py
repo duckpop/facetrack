@@ -3,6 +3,6 @@
 Only this package (and the CLI) needs OpenCV; the core does not.
 """
 
-from .opencv_detectors import HaarFaceDetector, HogPersonDetector, YuNetFaceDetector, make_detector
+from .opencv_detectors import make_detector
 
-__all__ = ["HaarFaceDetector", "HogPersonDetector", "YuNetFaceDetector", "make_detector"]
+__all__ = ["make_detector"]

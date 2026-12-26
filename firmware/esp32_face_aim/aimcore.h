@@ -2,8 +2,7 @@
 // distance estimation, target selection, rate controller).
 //
 // No Arduino or STL-container dependencies, no heap: compiles on an ESP32
-// (Arduino / ESP-IDF) and on a desktop with g++ (see ../host_test) so the
-// maths can be checked against the Python implementation.
+// (Arduino / ESP-IDF) and on a desktop with g++.
 //
 // Conventions match the Python package:
 //   pixels: origin top-left, +x right, +y down
@@ -23,7 +22,6 @@ static const float DEG2RAD = 0.017453292519943295f;
 // ----------------------------------------------------------------- camera
 struct Camera {
   float width, height, fx, fy, cx, cy;
-  float k1 = 0, k2 = 0, p1 = 0, p2 = 0, k3 = 0;  // OpenCV distortion
 
   static Camera fromFov(float w, float h, float hfov_deg, float vfov_deg = 0, float dfov_deg = 0) {
     Camera c{};
@@ -61,21 +59,13 @@ struct Camera {
   float hfovDeg() const { return 2 * atanf(width / (2 * fx)) * RAD2DEG; }
   float vfovDeg() const { return 2 * atanf(height / (2 * fy)) * RAD2DEG; }
 
-  void undistort(float u, float v, float &x, float &y) const {
+  // pixel -> normalised image coordinates (pinhole; the Python core also handles lens distortion)
+  void normalise(float u, float v, float &x, float &y) const {
     x = (u - cx) / fx; y = (v - cy) / fy;
-    if (k1 == 0 && k2 == 0 && p1 == 0 && p2 == 0 && k3 == 0) return;
-    float x0 = x, y0 = y;
-    for (int i = 0; i < 8; i++) {
-      float r2 = x * x + y * y;
-      float rad = 1 + k1 * r2 + k2 * r2 * r2 + k3 * r2 * r2 * r2;
-      float dx = 2 * p1 * x * y + p2 * (r2 + 2 * x * x);
-      float dy = p1 * (r2 + 2 * y * y) + 2 * p2 * x * y;
-      x = (x0 - dx) / rad; y = (y0 - dy) / rad;
-    }
   }
   float angleBetween(float u1, float v1, float u2, float v2) const {
     float x1, y1, x2, y2;
-    undistort(u1, v1, x1, y1); undistort(u2, v2, x2, y2);
+    normalise(u1, v1, x1, y1); normalise(u2, v2, x2, y2);
     float n1 = sqrtf(x1 * x1 + y1 * y1 + 1), n2 = sqrtf(x2 * x2 + y2 * y2 + 1);
     float d = (x1 * x2 + y1 * y2 + 1) / (n1 * n2);
     d = d > 1 ? 1 : (d < -1 ? -1 : d);
@@ -90,16 +80,14 @@ inline Box boxFromCenter(float cx, float cy, float w, float h) { return Box{cx -
 struct Aim {
   float u, v;            // pixel aimed at
   float dx, dy;          // offset from principal point, px (+right, +down)
-  float nx, ny;          // offset / half image size (-1..1)
   float yaw_deg, pitch_deg;
 };
 
 inline Aim aimAt(const Camera &c, float u, float v) {
   Aim a{};
   float x, y;
-  c.undistort(u, v, x, y);
+  c.normalise(u, v, x, y);
   a.u = u; a.v = v; a.dx = u - c.cx; a.dy = v - c.cy;
-  a.nx = a.dx / (c.width / 2); a.ny = a.dy / (c.height / 2);
   a.yaw_deg = atan2f(x, 1.0f) * RAD2DEG;
   a.pitch_deg = atan2f(-y, sqrtf(x * x + 1)) * RAD2DEG;
   return a;
@@ -152,7 +140,7 @@ inline CameraPose poseFromFlightController(float height_m, float body_pitch_deg,
 
 inline float depressionDeg(const Camera &c, float u, float v, const CameraPose &p) {
   float x, y;
-  c.undistort(u, v, x, y);
+  c.normalise(u, v, x, y);
   float r = p.roll_deg * DEG2RAD, t = p.tilt_down_deg * DEG2RAD;
   float xr = x * cosf(r) - y * sinf(r), yr = x * sinf(r) + y * cosf(r);
   float yl = yr * cosf(t) + sinf(t), zl = -yr * sinf(t) + cosf(t);
@@ -282,7 +270,6 @@ struct Target {
   Landmarks lm;
   bool has_person = false;
   Box person{};
-  float score = 0;
 };
 
 // Tiny single-target tracker: follow the target closest to where the last one was.
@@ -340,7 +327,6 @@ class StickyTracker {
     return dist_;
   }
   const Box &box() const { return box_; }
-  bool locked() const { return locked_; }
   bool lost() const { return lost_; }   // FOLLOW: locked person not in view
 
  private:
@@ -353,7 +339,7 @@ class StickyTracker {
 };
 
 // ------------------------------------------------------------- controller
-// Port of facetrack/control.py (kept in parity by tests/test_firmware_parity.py).
+// Port of facetrack/control.py: change both together.
 enum Vertical { V_CLIMB = 0, V_GIMBAL = 1, V_OFF = 2 };
 
 struct ControlConfig {
@@ -384,11 +370,11 @@ class AimController {
       bool lost_long = !have_seen_ || t_s - last_seen_ > cfg.lost_timeout_s;
       if (lost_long) have_prev_ = false;
       if (mode == FOLLOW && search_dir != 0 && cfg.search_yaw_dps > 0 && lost_long) {
-        float f = slew(fwd_, 0, t_s), cl = slew(climb_, 0, t_s);
-        fwd_ = f; climb_ = cl; t_ = t_s; have_t_ = true;
+        fwd_ = slew(fwd_, 0, t_s); climb_ = slew(climb_, 0, t_s);
+        t_ = t_s; have_t_ = true;
         c.valid = true; c.searching = true;
         c.yaw_rate_dps = search_dir * fminf(cfg.search_yaw_dps, cfg.max_yaw_rate_dps);
-        c.forward_mps = f; c.climb_mps = cl;
+        c.forward_mps = fwd_; c.climb_mps = climb_;
         return c;
       }
       fwd_ = climb_ = 0; t_ = t_s; have_t_ = true;

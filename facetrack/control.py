@@ -40,11 +40,6 @@ class ControlConfig:
     max_accel_mps2: float = 0.5   # how fast forward/climb speed may change (smooth starts/stops)
     search_yaw_dps: float = 20.0  # follow mode, person lost: turn on the spot at this rate (0 = off)
     lost_timeout_s: float = 0.5   # zero the command (or start searching) after this long without a target
-    hold_distance_m: Optional[float] = None   # old name for follow_distance_m
-
-    def __post_init__(self):
-        if self.hold_distance_m is not None:
-            self.follow_distance_m = self.hold_distance_m
 
 
 @dataclass
@@ -94,10 +89,10 @@ class AimController:
             if lost_long:
                 self.reset()
             if mode == "follow" and search_dir and c.search_yaw_dps > 0 and lost_long:
-                fwd, climb = self._slew(self._fwd, 0.0, t), self._slew(self._climb, 0.0, t)
-                self._fwd, self._climb, self._t = fwd, climb, t
+                self._fwd, self._climb = self._slew(self._fwd, 0.0, t), self._slew(self._climb, 0.0, t)
+                self._t = t
                 return Command(valid=True, yaw_rate_dps=search_dir * min(c.search_yaw_dps, c.max_yaw_rate_dps),
-                               forward_mps=fwd, climb_mps=climb, searching=True)
+                               forward_mps=self._fwd, climb_mps=self._climb, searching=True)
             self._fwd = self._climb = 0.0
             self._t = t
             return Command(valid=False)

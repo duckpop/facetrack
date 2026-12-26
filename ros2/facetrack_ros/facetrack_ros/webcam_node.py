@@ -17,19 +17,20 @@ from sensor_msgs.msg import CameraInfo, Image
 
 from facetrack import CameraModel
 
+from .capture import open_camera
 from .img import from_bgr
 
 
 def camera_from_params(node: Node, w: int, h: int) -> CameraModel:
-    p = node.get_parameter
-    if p("calib").value:
-        cam = CameraModel.from_calibration(p("calib").value)
-        return cam if (cam.width, cam.height) == (w, h) else cam.scaled(w, h)
-    if p("focal_mm").value > 0 and p("sensor_w_mm").value > 0:
-        return CameraModel.from_sensor(w, h, p("focal_mm").value, p("sensor_w_mm").value, name="specs")
-    if p("hfov_deg").value > 0:
-        return CameraModel.from_fov(w, h, hfov_deg=p("hfov_deg").value, name="hfov")
-    return CameraModel.from_fov(w, h, dfov_deg=p("dfov_deg").value, name="dfov")
+    calib, focal_mm, sensor_w_mm, hfov, dfov = (
+        node.get_parameter(n).value for n in ("calib", "focal_mm", "sensor_w_mm", "hfov_deg", "dfov_deg"))
+    if calib:
+        return CameraModel.from_calibration(calib).scaled(w, h)
+    if focal_mm > 0 and sensor_w_mm > 0:
+        return CameraModel.from_sensor(w, h, focal_mm, sensor_w_mm, name="specs")
+    if hfov > 0:
+        return CameraModel.from_fov(w, h, hfov_deg=hfov, name="hfov")
+    return CameraModel.from_fov(w, h, dfov_deg=dfov, name="dfov")
 
 
 def declare_camera_params(node: Node) -> None:
@@ -62,22 +63,18 @@ class WebcamNode(Node):
         self.declare_parameter("fourcc", "")
         self.declare_parameter("frame_id", "camera")
         declare_camera_params(self)
-        dev = str(self.get_parameter("device").value)
-        from .capture import open_camera
-        self.cap, frame, how = open_camera(dev, self.get_parameter("width").value,
-                                           self.get_parameter("height").value, self.get_parameter("fps").value,
-                                           log=self.get_logger().warning,
-                                           fourcc=self.get_parameter("fourcc").value)
+        dev, width, height, fps, fourcc, self.frame_id = (
+            self.get_parameter(n).value for n in ("device", "width", "height", "fps", "fourcc", "frame_id"))
+        self.cap, frame, how = open_camera(dev, width, height, fps, log=self.get_logger().warning, fourcc=fourcc)
         self.is_file = how == "file"
         h, w = frame.shape[:2]
-        self.cam = camera_from_params(self, w, h)
-        self.frame_id = self.get_parameter("frame_id").value
-        self.info = camera_info_msg(self.cam, self.frame_id)
-        self.get_logger().info(f"camera {dev} ({how}): {w}x{h}, fx={self.cam.fx:.1f}, HFOV {self.cam.hfov_deg:.1f} deg "
-                               f"({self.cam.name})")
+        cam = camera_from_params(self, w, h)
+        self.info = camera_info_msg(cam, self.frame_id)
+        self.get_logger().info(f"camera {dev} ({how}): {w}x{h}, fx={cam.fx:.1f}, HFOV {cam.hfov_deg:.1f} deg "
+                               f"({cam.name})")
         self.pub_img = self.create_publisher(Image, "image_raw", 2)
         self.pub_info = self.create_publisher(CameraInfo, "camera_info", 2)
-        self.create_timer(1.0 / max(1.0, self.get_parameter("fps").value), self.tick)
+        self.create_timer(1.0 / max(1.0, fps), self.tick)
 
     def tick(self):
         ok, frame = self.cap.read()
@@ -87,11 +84,8 @@ class WebcamNode(Node):
         if not ok:
             self.get_logger().warning("frame grab failed", throttle_duration_sec=2.0)
             return
-        stamp = self.get_clock().now().to_msg()
-        msg = from_bgr(frame)
-        msg.header.stamp, msg.header.frame_id = stamp, self.frame_id
-        self.info.header.stamp = stamp
-        self.pub_img.publish(msg)
+        self.info.header.stamp = self.get_clock().now().to_msg()
+        self.pub_img.publish(from_bgr(frame, self.info.header))
         self.pub_info.publish(self.info)
 
 
