@@ -34,7 +34,6 @@ ARGS = {
     "persons": ("false", "also detect bodies (body-height cue, feet for method 2)"),
     "mode": ("tripod", "follow (lock on one person, move to follow, search when lost) | "
                        "tripod (turn + up/down, hand gestures) | group (fit everyone, turn + up/down, palm photo)"),
-    "target_mode": ("", "old name for mode"),
     "follow_distance_m": ("4.0", "follow mode: distance to keep from the person"),
     "follow_speed_mps": ("0.5", "follow mode: top speed (slow)"),
     "search_yaw_dps": ("20.0", "follow mode: turn rate while searching for a lost person (0 = off)"),
@@ -63,7 +62,7 @@ def _nodes(context):
                   show_window=a["show_window"].lower() == "true",
                   gestures=a["gestures"].lower() == "true", photo_dir=a["photo_dir"], detect_width=int(a["detect_width"]),
                   detector=a["detector"], persons=a["persons"].lower() == "true",
-                  mode=a["mode"], target_mode=a["target_mode"], follow_distance_m=float(a["follow_distance_m"]),
+                  mode=a["mode"], follow_distance_m=float(a["follow_distance_m"]),
                   follow_speed_mps=float(a["follow_speed_mps"]), search_yaw_dps=float(a["search_yaw_dps"]),
                   vertical=a["vertical"], cam_height_m=float(a["cam_height_m"]),
                   cam_tilt_deg=float(a["cam_tilt_deg"]), mount_tilt_deg=float(a["mount_tilt_deg"]),

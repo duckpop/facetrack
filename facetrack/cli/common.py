@@ -30,11 +30,10 @@ def add_camera_args(ap: argparse.ArgumentParser) -> None:
 
 def add_pipeline_args(ap: argparse.ArgumentParser) -> None:
     g = ap.add_argument_group("tracking / distance")
-    g.add_argument("--mode", default="tripod", choices=MODES + ("sticky", "largest", "closest", "pointed"),
+    g.add_argument("--mode", default="tripod", choices=MODES,
                    help="follow: lock on the first person and follow them (moves, searches when lost); "
                         "tripod: one person, turn + up/down only, hand gestures on; "
                         "group: fit everyone, turn + up/down only, open-palm photo on")
-    g.add_argument("--target", dest="mode", help=argparse.SUPPRESS)   # old name
     g.add_argument("--face-width-m", type=float, default=DistanceConfig.face_width_m)
     g.add_argument("--ipd-m", type=float, default=DistanceConfig.ipd_m)
     g.add_argument("--person-height-m", type=float, default=DistanceConfig.person_height_m)
@@ -49,7 +48,7 @@ def add_pipeline_args(ap: argparse.ArgumentParser) -> None:
     g.add_argument("--mount-tilt", type=float, default=0.0,
                    help="with --mavlink: fixed camera angle below the drone's nose, degrees")
     g = ap.add_argument_group("drone control")
-    g.add_argument("--follow-distance", "--hold-distance", type=float, default=ControlConfig.follow_distance_m,
+    g.add_argument("--follow-distance", type=float, default=ControlConfig.follow_distance_m,
                    help="follow mode: stay this many metres from the person (default %(default)s)")
     g.add_argument("--follow-speed", type=float, default=ControlConfig.max_speed_mps,
                    help="follow mode: top speed, m/s (default %(default)s, slow)")

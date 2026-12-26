@@ -91,10 +91,9 @@ class CameraModel:
 
     @classmethod
     def from_pixel_pitch(
-        cls, width: int, height: int, focal_mm: float, pixel_um: float,
-        binning: float = 1.0, name: str = "",
+        cls, width: int, height: int, focal_mm: float, pixel_um: float, name: str = "",
     ) -> "CameraModel":
-        f = focal_mm * 1000.0 / (pixel_um * binning)
+        f = focal_mm * 1000.0 / pixel_um
         return cls(width, height, f, f, width / 2.0, height / 2.0, (), name)
 
     @classmethod
@@ -108,34 +107,12 @@ class CameraModel:
         return cls(width, height, f, f, width / 2.0, height / 2.0, (), name)
 
     @classmethod
-    def from_dict(cls, d: dict) -> "CameraModel":
-        d = dict(d)
-        if "camera_matrix" in d:  # calibration-style dict
-            k = d.pop("camera_matrix")
-            k = [v for row in k for v in row] if isinstance(k[0], (list, tuple)) else k
-            d.update(fx=k[0], fy=k[4], cx=k[2], cy=k[5])
-        if "dist_coeffs" in d:
-            dc = d.pop("dist_coeffs")
-            d["dist"] = tuple(float(v) for v in (dc[0] if dc and isinstance(dc[0], (list, tuple)) else dc))
-        if "fx" not in d:  # spec-style dict
-            w, h = int(d["width"]), int(d["height"])
-            if "focal_mm" in d and "sensor_w_mm" in d:
-                return cls.from_sensor(w, h, d["focal_mm"], d["sensor_w_mm"], d.get("sensor_h_mm"), d.get("name", ""))
-            if "focal_mm" in d and "pixel_um" in d:
-                return cls.from_pixel_pitch(w, h, d["focal_mm"], d["pixel_um"], d.get("binning", 1.0), d.get("name", ""))
-            return cls.from_fov(w, h, d.get("hfov_deg"), d.get("vfov_deg"), d.get("dfov_deg"), d.get("name", ""))
-        return cls(
-            int(d["width"]), int(d["height"]), float(d["fx"]), float(d["fy"]),
-            float(d.get("cx", d["width"] / 2.0)), float(d.get("cy", d["height"] / 2.0)),
-            tuple(d.get("dist", ())), d.get("name", ""),
-        )
-
-    @classmethod
     def from_calibration(cls, path: str) -> "CameraModel":
         """Load a JSON file (ours) or an OpenCV FileStorage YAML/XML file."""
         if path.lower().endswith(".json"):
             with open(path) as f:
-                return cls.from_dict(json.load(f))
+                d = json.load(f)
+            return cls(**{**d, "dist": tuple(d.get("dist", ()))})
         import cv2  # only needed for OpenCV's YAML/XML format
         fs = cv2.FileStorage(path, cv2.FILE_STORAGE_READ)
         k = fs.getNode("camera_matrix").mat()

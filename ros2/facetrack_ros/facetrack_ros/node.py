@@ -64,7 +64,7 @@ from facetrack.detectors import make_detector
 from facetrack.draw import MODE_KEYS, draw, draw_mode_bar
 from facetrack.geometry import CameraPose, pose_from_flight_controller
 from facetrack.hands import GestureEngine, try_make_hands
-from facetrack.pipeline import mode_gestures, next_mode, normalize_mode
+from facetrack.pipeline import check_mode, mode_gestures, next_mode
 from facetrack.sscma import LABELS, SSCMASerial, parse_invoke
 
 from .capture import open_camera
@@ -105,7 +105,6 @@ class FaceTrackNode(Node):
         d("yunet_model", "")
         d("persons", False)               # HOG body detector: body-height cue + feet for method 2
         d("mode", "tripod")               # follow | tripod | group
-        d("target_mode", "")              # old name for mode
         d("face_width_m", 0.150)
         d("ipd_m", 0.063)
         d("person_height_m", 1.70)
@@ -138,7 +137,7 @@ class FaceTrackNode(Node):
         declare_camera_params(self)
         p = self._p
 
-        cfg = PipelineConfig(mode=p("target_mode") or p("mode"))
+        cfg = PipelineConfig(mode=p("mode"))
         cfg.distance.face_width_m = p("face_width_m")
         cfg.distance.ipd_m = p("ipd_m")
         cfg.distance.person_height_m = p("person_height_m")
@@ -261,7 +260,7 @@ class FaceTrackNode(Node):
 
     def set_mode(self, mode: str) -> None:
         try:
-            mode = normalize_mode(mode)
+            check_mode(mode)
         except ValueError as e:
             self.get_logger().error(str(e))
             return

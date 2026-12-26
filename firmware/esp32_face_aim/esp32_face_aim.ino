@@ -218,7 +218,7 @@ static void handleSerialCommands(float last_face_w_px) {
     } else if (line.startsWith("MODE ")) {
       String m = line.substring(5);
       m.toUpperCase();
-      int nm = m == "FOLLOW" || m == "STICKY" ? FOLLOW : m == "TRIPOD" ? TRIPOD : m == "GROUP" ? GROUP : -1;
+      int nm = m == "FOLLOW" ? FOLLOW : m == "TRIPOD" ? TRIPOD : m == "GROUP" ? GROUP : -1;
       if (nm < 0) {
         Serial.println("{\"error\":\"MODE FOLLOW | TRIPOD | GROUP\"}");
       } else {

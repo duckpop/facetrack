@@ -51,7 +51,7 @@ Arduino IDE: install the esp32 board package, pick **XIAO_ESP32S3**, install the
 Open the Serial Monitor at 115200. You'll see one JSON line per frame, in the same format as the laptop app.
 
 USB serial commands: `INFO` (print intrinsics), `CAL 1.5` (stand 1.5 m away facing the camera
-to set the focal length), `MODE GROUP`, `MODE STICKY`.
+to set the focal length), `MODE FOLLOW`, `MODE TRIPOD`, `MODE GROUP`, `RESET`.
 
 ### Getting the camera numbers right
 

@@ -23,7 +23,6 @@ static const float DEG2RAD = 0.017453292519943295f;
 // ----------------------------------------------------------------- camera
 struct Camera {
   float width, height, fx, fy, cx, cy;
-  float k1 = 0, k2 = 0, p1 = 0, p2 = 0, k3 = 0;  // OpenCV distortion
 
   static Camera fromFov(float w, float h, float hfov_deg, float vfov_deg = 0, float dfov_deg = 0) {
     Camera c{};
@@ -61,21 +60,13 @@ struct Camera {
   float hfovDeg() const { return 2 * atanf(width / (2 * fx)) * RAD2DEG; }
   float vfovDeg() const { return 2 * atanf(height / (2 * fy)) * RAD2DEG; }
 
-  void undistort(float u, float v, float &x, float &y) const {
+  // pixel -> normalised image coordinates (pinhole; the Python core also handles lens distortion)
+  void normalise(float u, float v, float &x, float &y) const {
     x = (u - cx) / fx; y = (v - cy) / fy;
-    if (k1 == 0 && k2 == 0 && p1 == 0 && p2 == 0 && k3 == 0) return;
-    float x0 = x, y0 = y;
-    for (int i = 0; i < 8; i++) {
-      float r2 = x * x + y * y;
-      float rad = 1 + k1 * r2 + k2 * r2 * r2 + k3 * r2 * r2 * r2;
-      float dx = 2 * p1 * x * y + p2 * (r2 + 2 * x * x);
-      float dy = p1 * (r2 + 2 * y * y) + 2 * p2 * x * y;
-      x = (x0 - dx) / rad; y = (y0 - dy) / rad;
-    }
   }
   float angleBetween(float u1, float v1, float u2, float v2) const {
     float x1, y1, x2, y2;
-    undistort(u1, v1, x1, y1); undistort(u2, v2, x2, y2);
+    normalise(u1, v1, x1, y1); normalise(u2, v2, x2, y2);
     float n1 = sqrtf(x1 * x1 + y1 * y1 + 1), n2 = sqrtf(x2 * x2 + y2 * y2 + 1);
     float d = (x1 * x2 + y1 * y2 + 1) / (n1 * n2);
     d = d > 1 ? 1 : (d < -1 ? -1 : d);
@@ -96,7 +87,7 @@ struct Aim {
 inline Aim aimAt(const Camera &c, float u, float v) {
   Aim a{};
   float x, y;
-  c.undistort(u, v, x, y);
+  c.normalise(u, v, x, y);
   a.u = u; a.v = v; a.dx = u - c.cx; a.dy = v - c.cy;
   a.yaw_deg = atan2f(x, 1.0f) * RAD2DEG;
   a.pitch_deg = atan2f(-y, sqrtf(x * x + 1)) * RAD2DEG;
@@ -150,7 +141,7 @@ inline CameraPose poseFromFlightController(float height_m, float body_pitch_deg,
 
 inline float depressionDeg(const Camera &c, float u, float v, const CameraPose &p) {
   float x, y;
-  c.undistort(u, v, x, y);
+  c.normalise(u, v, x, y);
   float r = p.roll_deg * DEG2RAD, t = p.tilt_down_deg * DEG2RAD;
   float xr = x * cosf(r) - y * sinf(r), yr = x * sinf(r) + y * cosf(r);
   float yl = yr * cosf(t) + sinf(t), zl = -yr * sinf(t) + cosf(t);

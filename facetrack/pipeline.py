@@ -29,20 +29,17 @@ from .types import BBox, Detection, FaceResult, FrameResult, GroupResult, Point
 #           gestures: pointing adds the fingertip as a target point, open palm takes a photo.
 #   group   centre the box around everyone; turn and up/down only.  Open-palm photo only.
 MODES = ("follow", "tripod", "group")
-_OLD_MODES = {"sticky": "follow", "largest": "tripod", "closest": "tripod", "pointed": "tripod"}
 MODE_GESTURES = {"follow": (), "tripod": ("point", "photo"), "group": ("photo",)}
 
 
-def normalize_mode(mode: str) -> str:
-    m = _OLD_MODES.get(mode, mode)
-    if m not in MODES:
+def check_mode(mode: str) -> None:
+    if mode not in MODES:
         raise ValueError(f"mode must be one of {MODES}, got {mode!r}")
-    return m
 
 
 def mode_gestures(mode: str):
     """Hand gestures active in a mode: subset of ("point", "photo")."""
-    return MODE_GESTURES[normalize_mode(mode)]
+    return MODE_GESTURES[mode]
 
 
 def next_mode(mode: str) -> str:
@@ -74,7 +71,7 @@ class PipelineConfig:
     default_pose: Optional[CameraPose] = None
 
     def __post_init__(self):
-        self.mode = normalize_mode(self.mode)
+        check_mode(self.mode)
 
 
 @dataclass
@@ -211,7 +208,8 @@ class FaceTrackPipeline:
         self.follow_lost = False
 
     def set_mode(self, mode: str) -> None:
-        self.cfg.mode = normalize_mode(mode)
+        check_mode(mode)
+        self.cfg.mode = mode
         self.reset_lock()
 
     # ------------------------------------------------------------------ main

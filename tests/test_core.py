@@ -70,18 +70,12 @@ def test_known_face_calibration():
     assert cam.fx == pytest.approx(1000)
 
 
-def test_dict_and_json(tmp_path):
+def test_json_round_trip(tmp_path):
     cam = CameraModel(640, 480, 500, 505, 321, 239, (0.1, -0.05, 0, 0, 0), "x")
     p = tmp_path / "c.json"
     cam.save_json(str(p))
     back = CameraModel.from_calibration(str(p))
     assert back == cam
-    spec = CameraModel.from_dict({"width": 640, "height": 480, "focal_mm": 3.6, "sensor_w_mm": 3.674})
-    assert spec.hfov_deg == pytest.approx(54.07, abs=0.05)
-    opencv_style = CameraModel.from_dict({"width": 640, "height": 480,
-                                          "camera_matrix": [[500, 0, 320], [0, 500, 240], [0, 0, 1]],
-                                          "dist_coeffs": [[0.1, 0, 0, 0, 0]]})
-    assert opencv_style.fx == 500 and opencv_style.dist[0] == 0.1
 
 
 def test_undistort_inverts_distortion():
