@@ -42,12 +42,19 @@ facetrack-webcam --source picam --width 640 --height 480 --dfov 66 --mode follow
 Use your camera's field of view (`--dfov`; Camera Module 3 is about 66°, wide is about 102°). You should see
 JSON lines with `"mode": "follow"`, `"target": "face:1"` and a `distance_m`. Walk out of view: the target becomes
 `"lost"` with `"search": "left"` or `"right"` and the command has `"searching": true`. Have a friend walk in while
-you're gone: it must **not** lock onto them. Walk back in: it should take you back (it remembers your clothes).
+you're gone: it must **not** lock onto them, even in similar clothes. Walk back in and face the camera: it should take
+you back, with `"recognised_by": "face"` in the JSON (`"clothes"` means it couldn't judge your face).
+
+It learns your face in the first second or so, so look at the camera when it locks on. Face recognition needs a face
+about 21 pixels wide, which is roughly 4 m away at 640×480 with a 66° camera. For longer distances use
+`--width 1280 --height 720`, which is slower.
 
 To watch from your laptop over Wi-Fi, add `--udp <laptop-ip>:5005` and on the laptop run
 `nc -ul 5005` (or read the UDP stream from your own script).
 
-Expect roughly 10–20 frames a second at 640×480 on a Pi 5 and less on a Pi 4 (estimated, not measured).
+Expect roughly 10–20 frames a second at 640×480 on a Pi 5 and less on a Pi 4 (estimated, not measured). Recognising a
+face takes [about 70 ms on a Pi 4](https://github.com/opencv/opencv_zoo/tree/main/benchmark), so it runs once a second
+while following, and on at most one face per frame while searching.
 
 ## 4. Check the commands in the simulator (SITL)
 

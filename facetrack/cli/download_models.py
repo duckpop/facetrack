@@ -1,4 +1,5 @@
-"""Download the YuNet face model (~230 kB) and the hand gesture model (~8 MB) to ~/.cache/facetrack/."""
+"""Download the models to ~/.cache/facetrack/: YuNet face detector (~230 kB), SFace face
+recognition (~37 MB) and hand gestures (~8 MB)."""
 
 from __future__ import annotations
 
@@ -7,10 +8,12 @@ import sys
 import urllib.request
 
 from ..detectors.opencv_detectors import DEFAULT_MODEL_DIR, YUNET_FILE, YUNET_URL
+from ..faceid import SFACE_FILE, SFACE_URL
 from ..hands import GESTURE_FILE, GESTURE_URL
 
 MODELS = [
     (YUNET_FILE, YUNET_URL, "YuNet face detector"),
+    (SFACE_FILE, SFACE_URL, "SFace face recognition (follow mode)"),
     (GESTURE_FILE, GESTURE_URL, "MediaPipe gesture recognizer (hand gestures)"),
 ]
 
@@ -25,7 +28,8 @@ def main() -> int:
             continue
         print(f"{what}: downloading {url}\n -> {dst}")
         try:
-            urllib.request.urlretrieve(url, dst)
+            urllib.request.urlretrieve(url, dst + ".part")   # an interrupted download is not mistaken for the model
+            os.replace(dst + ".part", dst)
         except OSError as e:
             print(f"  failed: {e}", file=sys.stderr)
             rc = 1

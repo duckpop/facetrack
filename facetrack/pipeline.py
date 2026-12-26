@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional
+from typing import Callable, Dict, List, Optional
 
 from .camera import CameraModel
 from .geometry import (CameraPose, DistanceConfig, aim_at, combine, estimate_distances, fuse,
@@ -23,7 +23,7 @@ from .types import BBox, Detection, FaceResult, FrameResult, GroupResult, Point
 
 # The three flight modes:
 #   follow  lock onto the first person seen and only ever follow them (recognised again by
-#           their clothes after being lost); the drone moves to keep its distance and turns
+#           their face and clothes after being lost); the drone moves to keep its distance and turns
 #           to search when they are gone.  No hand gestures.
 #   tripod  one person, whoever is there; the drone only turns and goes up/down.  Hand
 #           gestures: pointing adds the fingertip as a target point, open palm takes a photo.
@@ -46,6 +46,10 @@ def next_mode(mode: str) -> str:
     return MODES[(MODES.index(mode) + 1) % len(MODES)]
 
 
+# landmarks -> face signature, or None if this view can't be judged (see faceid.py)
+FaceSig = Callable[[Dict[str, Point]], Optional[tuple]]
+
+
 def _mean(xs) -> Optional[float]:
     xs = [x for x in xs if x is not None]
     return sum(xs) / len(xs) if xs else None
@@ -64,6 +68,10 @@ class PipelineConfig:
     tracker: TrackerConfig = field(default_factory=TrackerConfig)
     mode: str = "tripod"          # follow | tripod | group (see MODES)
     reacquire_similarity: float = 0.55   # follow: how alike (0..1) clothes must be to re-lock after a loss
+    # Face signatures (0..1, faceid.py): photos of one person are almost always above 0.40, and
+    # two different people are below 0.25 about 97% of the time and below 0.40 about 99.97%.
+    face_similarity: float = 0.40        # follow: this alike = the same person
+    stranger_similarity: float = 0.25    # follow: less alike than this = somebody else
     min_face_score: float = 0.5
     min_person_score: float = 0.4
     # Default camera pose for method 2 (ground plane).  Overridden per frame by
@@ -115,9 +123,7 @@ class FaceTrackPipeline:
         self.camera = camera
         self.cfg = cfg or PipelineConfig()
         self.tracker = Tracker(self.cfg.tracker)
-        self.locked_id: Optional[int] = None
-        self.lock_sig: Optional[tuple] = None
-        self.follow_lost = False
+        self.reset_lock()
         self._last_yaw = 0.0
 
     def set_camera(self, camera: CameraModel) -> None:
@@ -161,40 +167,107 @@ class FaceTrackPipeline:
         self.locked_id = best.track_id
         return best
 
-    def _select_follow(self, faces: List[FaceResult], apps: Dict[int, Optional[tuple]]) -> Optional[FaceResult]:
-        """follow: the first person seen, and nobody else.  After losing them, re-lock only on a
-        face whose clothes match (appearance signature), or, with no signatures at all (e.g. the
-        Grove), only when exactly one person is in view."""
+    def _select_follow(self, faces: List[FaceResult], apps: Dict[int, Optional[tuple]], t: float,
+                       face_sig: Optional[FaceSig]) -> Optional[FaceResult]:
+        """follow: the first person seen, and nobody else.  Their face is learned while they are
+        followed and re-checked every second.  After a loss a face match takes them back; clothes
+        colours only decide about people whose face can't be judged (too small, side view, no model)."""
         if self.locked_id is None and not self.follow_lost:
             if not faces:
                 return None
             best = max(faces, key=lambda f: f.bbox.area)
             self.locked_id = best.track_id
-            self.lock_sig = apps.get(best.track_id)
-            return best
+            self.recognised_by = ""
         for f in faces:
             if f.track_id == self.locked_id:
-                self._learn(apps.get(f.track_id))
-                self.follow_lost = False
-                return f
+                if self.follow_lost:
+                    self.follow_lost, self._next_check = False, t   # back after a gap: check now
+                if self._still_them(f, apps.get(f.track_id), t, face_sig):
+                    return f
+                self._votes = {f.track_id: 0}   # a stranger: their clothes don't count any more
+                self.locked_id = None
         # lost
-        self.follow_lost = True
-        if not faces:
-            return None
-        if self.lock_sig is not None:
-            scored = [(appearance_similarity(self.lock_sig, apps.get(f.track_id)), f) for f in faces]
-            sim, f = max(scored, key=lambda x: x[0])
-            if sim < self.cfg.reacquire_similarity:
-                return None
-        elif len(faces) != 1:
-            return None
-        else:
-            f = faces[0]
-        self.locked_id, self.follow_lost = f.track_id, False
-        self._learn(apps.get(f.track_id))
+        if not self.follow_lost:
+            self.follow_lost, self._next_check = True, t
+        f = self._find_again(faces, apps, t, face_sig)
+        if f is not None:
+            self.locked_id, self.follow_lost = f.track_id, False
+            self._doubt, self._votes = 0, {}
         return f
 
-    def _learn(self, sig) -> None:
+    def _still_them(self, f: FaceResult, clothes: Optional[tuple], t: float,
+                    face_sig: Optional[FaceSig]) -> bool:
+        """Learn the followed person's face and clothes; False once the face is someone else's
+        (the tracker can jump to another person when two people cross)."""
+        cfg = self.cfg
+        if face_sig is None:
+            self._learn_clothes(clothes)
+            return True
+        if t < self._next_check:
+            return True
+        sig = face_sig(f.landmarks)
+        if sig is None:                 # can't judge this view: try again on the next frame
+            if not self.lock_faces:
+                self._learn_clothes(clothes)
+            return True
+        sim = self._face_similarity(sig)
+        if len(self.lock_faces) < 3:    # just locked: learn a few views straight away
+            self.lock_faces.append(sig)
+        elif sim < cfg.face_similarity:   # not a match: learn nothing, look again soon
+            self._doubt += 5 if sim < cfg.stranger_similarity else 1
+            self._next_check = t + 0.2
+            return self._doubt < 15       # 3 clear strangers, or about 3 s of unsure looks
+        elif sim < 0.6 and len(self.lock_faces) < 10:   # them, from a new angle
+            self.lock_faces.append(sig)
+        self._doubt = 0
+        self._next_check = t + (0.2 if len(self.lock_faces) < 3 else 1.0)
+        self._learn_clothes(clothes)
+        return True
+
+    def _find_again(self, faces: List[FaceResult], apps: Dict[int, Optional[tuple]], t: float,
+                    face_sig: Optional[FaceSig]) -> Optional[FaceResult]:
+        by_clothes = faces
+        if self.lock_faces and face_sig is not None:
+            if t < self._next_check:
+                return None
+            by_clothes = []
+            # The model is slow on a Pi: judge one face per frame, taking turns.
+            for f in sorted(faces, key=lambda f: self._turn.get(f.track_id, 0)):
+                sig = face_sig(f.landmarks)
+                if sig is None:
+                    if f.track_id not in self._votes:
+                        by_clothes.append(f)
+                    continue
+                self._turns += 1
+                self._turn[f.track_id] = self._turns
+                if self._face_similarity(sig) < self.cfg.face_similarity:
+                    self._votes[f.track_id] = 0
+                    if all(g.track_id in self._votes for g in faces):   # only strangers here: slow down
+                        self._next_check = t + 0.2
+                    break
+                self._votes[f.track_id] = self._votes.get(f.track_id, 0) + 1
+                if self._votes[f.track_id] < 2:   # two matches in a row, so one fluke isn't enough
+                    break
+                self.recognised_by = "face"
+                return f
+            if self.lock_sig is None:
+                return None
+        if not by_clothes:
+            return None
+        if self.lock_sig is None:
+            return faces[0] if len(faces) == 1 else None
+        sim, f = max(((appearance_similarity(self.lock_sig, apps.get(f.track_id)), f) for f in by_clothes),
+                     key=lambda x: x[0])
+        if sim < self.cfg.reacquire_similarity:
+            return None
+        self.recognised_by = "clothes"
+        return f
+
+    def _face_similarity(self, sig: tuple) -> float:
+        """Best cosine similarity to the faces learned so far."""
+        return max((sum(a * b for a, b in zip(sig, known)) for known in self.lock_faces), default=0.0)
+
+    def _learn_clothes(self, sig) -> None:
         if sig is None:
             return
         if self.lock_sig is None:
@@ -204,8 +277,16 @@ class FaceTrackPipeline:
 
     def reset_lock(self) -> None:
         """follow mode: forget the person; the next person seen becomes the new one."""
-        self.locked_id = self.lock_sig = None
+        self.locked_id: Optional[int] = None
+        self.lock_sig: Optional[tuple] = None    # clothes colours
+        self.lock_faces: List[tuple] = []        # face signatures, from different angles
+        self.recognised_by = ""                  # how they were last found again: "face" or "clothes"
         self.follow_lost = False
+        self._next_check = -math.inf             # when to look at faces again
+        self._doubt = 0                          # grows while the followed face doesn't match, 0 on a match
+        self._votes: Dict[int, int] = {}         # while lost: track id -> face matches in a row
+        self._turn: Dict[int, int] = {}          # while lost: track id -> when its face was last judged
+        self._turns = 0
 
     def set_mode(self, mode: str) -> None:
         check_mode(mode)
@@ -220,11 +301,13 @@ class FaceTrackPipeline:
         pose: Optional[CameraPose] = None,
         rangefinder_m: Optional[float] = None,
         finger_px: Optional[Point] = None,
+        face_sig: Optional[FaceSig] = None,
     ) -> FrameResult:
         """pose: camera height/tilt for method 2 (else cfg.default_pose; None disables it).
         rangefinder_m: forward rangefinder reading, used when the target is inside its beam.
         finger_px: tip of a pointing finger (tripod mode only): treated like a second target
-        point, so the camera centres the box around the person and the fingertip."""
+        point, so the camera centres the box around the person and the fingertip.
+        face_sig: recognises faces in this frame (follow mode only, see faceid.FaceId.on)."""
         cam, cfg = self.camera, self.cfg
         pose = pose if pose is not None else cfg.default_pose
         matched = self.tracker.update(self._candidates(detections))
@@ -270,7 +353,7 @@ class FaceTrackPipeline:
                 target, kind, tdist, tbox = group.aim, "group", group.distance_m, group.bbox
                 tsize, tground = _mean(f.distance_size_m for f in faces), _mean(f.distance_ground_m for f in faces)
         else:
-            sel = self._select_follow(faces, apps) if mode == "follow" else self._select_any(faces)
+            sel = self._select_follow(faces, apps, timestamp, face_sig) if mode == "follow" else self._select_any(faces)
             if sel is not None:
                 target, kind, tbox = sel.aim, f"face:{sel.track_id}", sel.bbox
                 tdist, tsize, tground = sel.distance_m, sel.distance_size_m, sel.distance_ground_m
@@ -284,4 +367,5 @@ class FaceTrackPipeline:
                 kind = "lost"
                 search = 1 if self._last_yaw >= 0 else -1   # turn the way they were last seen
         return FrameResult(timestamp, faces, group, target, kind, tdist, tsize, tground,
-                           finger, mode, tbox, search, sel)
+                           finger, mode, tbox, search, sel,
+                           self.recognised_by if mode == "follow" and sel is not None else "")

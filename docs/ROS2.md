@@ -35,7 +35,7 @@ git clone https://github.com/duckpop/facetrack.git
 cd ~/ros2_ws
 colcon build --symlink-install
 source install/setup.bash
-ros2 run facetrack_ros download_models    # YuNet face model (~230 kB, gives eye landmarks)
+ros2 run facetrack_ros download_models    # YuNet face detector (~230 kB), SFace face recognition (~37 MB), gestures (~8 MB)
 ```
 
 Each new terminal needs `source ~/ros2_ws/install/setup.bash` (or add it to `~/.bashrc` too).

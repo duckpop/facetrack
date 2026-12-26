@@ -81,7 +81,7 @@ Distance was the hard part: a face box alone is a weak cue, especially at 192×1
 ```bash
 python -m venv .venv && source .venv/bin/activate      # Windows: .venv\Scripts\activate
 pip install -e ".[laptop]"
-facetrack-download-models          # YuNet face model, ~230 kB (gives eye landmarks)
+facetrack-download-models          # YuNet face detector (~230 kB), SFace face recognition (~37 MB), gestures (~8 MB)
 facetrack-webcam                   # default webcam, generic 70° diagonal FOV
 ```
 
@@ -107,7 +107,7 @@ facetrack-webcam --source photo.jpg --save out.jpg
 
 | Mode | Who it tracks | How the drone moves | Hand gestures |
 |---|---|---|---|
-| `follow` | the **first person it sees**, and nobody else. If they leave, it waits for them; it recognises them again by the colours of their clothes | turns, goes up/down, and moves **slowly** forward/back to keep `--follow-distance` (default 4 m, top speed 0.5 m/s). When the person is lost it **turns on the spot** toward where they were last seen until it finds them | none |
+| `follow` | the **first person it sees**, and nobody else. If they leave, it waits for them; it recognises them again **by their face**, or by the colours of their clothes when the face is too small or turned away | turns, goes up/down, and moves **slowly** forward/back to keep `--follow-distance` (default 4 m, top speed 0.5 m/s). When the person is lost it **turns on the spot** toward where they were last seen until it finds them | none |
 | `tripod` (default) | one person, whoever is there (keeps the same one while visible) | turns and goes up/down only, never forward/back | **point**: your fingertip counts like a second person, so the camera centres the box around you *and* your finger. A finger with no person = no tracking. **Open palm** held ~0.6 s = photo |
 | `group` | everyone: centres the box around all faces | turns and goes up/down only | **open palm** photo only |
 

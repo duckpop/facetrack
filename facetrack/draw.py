@@ -78,6 +78,8 @@ def draw(img, res: FrameResult, cam: CameraModel, command: Command):
         cv2.arrowedLine(img, c, _i(res.target.center_px), (0, 0, 255), 2, tipLength=0.08)
         t = res.target
         txt = f"target {res.target_kind}: yaw {t.yaw_deg:+.1f} pitch {t.pitch_deg:+.1f}"
+        if res.recognised_by:
+            txt += f" (known by {res.recognised_by})"
         if res.target_distance_m is not None:
             txt += f"  dist {res.target_distance_m:.2f} m"
         _text(img, txt, (8, h - 30), 0.55, (0, 0, 255), 2)
