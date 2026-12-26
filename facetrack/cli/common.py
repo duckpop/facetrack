@@ -135,6 +135,8 @@ def result_json(res, cmd=None, gest=None, photo_path=None) -> str:
         p = res.finger
         out["finger"] = {"px": [r(p.center_px[0]), r(p.center_px[1])], "yaw_deg": r(p.yaw_deg),
                          "pitch_deg": r(p.pitch_deg), "direction": p.direction}
+    if res.recognised_by:
+        out["recognised_by"] = res.recognised_by
     if res.search_dir:
         out["search"] = "right" if res.search_dir > 0 else "left"
     if res.stopped:

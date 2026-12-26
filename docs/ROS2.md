@@ -35,7 +35,7 @@ git clone https://github.com/duckpop/facetrack.git
 cd ~/ros2_ws
 colcon build --symlink-install
 source install/setup.bash
-ros2 run facetrack_ros download_models    # YuNet face model (~230 kB, gives eye landmarks)
+ros2 run facetrack_ros download_models    # YuNet face detector (~230 kB), SFace face recognition (~37 MB), gestures (~8 MB)
 ```
 
 Each new terminal needs `source ~/ros2_ws/install/setup.bash` (or add it to `~/.bashrc` too).
@@ -135,7 +135,7 @@ Which ones work depends on the mode:
   the plain camera frame (no boxes) is saved to `~/facetrack_photos/photo_<date>_<time>.jpg` and published on
   `/facetrack/photo`. Lower your hand before the next photo; there's a 3 s gap between photos.
 * **follow**: only the fist until you've stopped, so nothing else you do with your hands disturbs it.
-* Hands are looked for in the whole picture and, every other frame, close around the person, because a hand further
+* Hands are looked for in the whole picture and close around each person in turn, because a hand further
   than about 1.5 m is too small for the model in the whole picture.
 * Turn off with `gestures:=false`; change the folder with `photo_dir:=/some/dir`. Gestures cost about 20–25 ms a frame.
 

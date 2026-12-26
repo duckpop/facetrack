@@ -64,6 +64,7 @@ from facetrack.appearance import add_signatures
 from facetrack.cli.common import result_json
 from facetrack.detectors import make_detector
 from facetrack.draw import MODE_KEYS, draw, draw_mode_bar
+from facetrack.faceid import FaceId
 from facetrack.geometry import CameraPose, pose_from_flight_controller
 from facetrack.hands import GestureEngine, try_make_hands
 from facetrack.pipeline import check_mode, next_mode
@@ -166,6 +167,7 @@ class FaceTrackNode(Node):
         self.pub_photo = pub(String, "facetrack/photo", 10)
         self.stats = {"n": 0, "det_ms": 0.0, "t0": time.monotonic()}
         self.gest = None
+        self.face_id = FaceId(log=self.get_logger().warning)
         self._switched_at = -99.0         # time of the last mode change
         self._warned_display = False
 
@@ -280,14 +282,15 @@ class FaceTrackNode(Node):
             self.pipe.reset_lock()
         self.get_logger().info("lock cleared: following the next person seen")
 
-    def _run(self, cam, dets, header, gres=None, photo=None):
+    def _run(self, cam, dets, header, gres=None, photo=None, face_sig=None):
         if self.pipe is None:
             self.pipe = FaceTrackPipeline(cam, self.cfg)
             self.get_logger().info(f"camera {cam.name}: {cam.width}x{cam.height}, HFOV {cam.hfov_deg:.1f} deg")
         elif cam != self.pipe.camera:
             self.pipe.set_camera(cam)
         t = _stamp_s(header)
-        res = self.pipe.process(dets, t, self.current_pose(), self._get("fwd"), gres.finger_px if gres else None)
+        res = self.pipe.process(dets, t, self.current_pose(), self._get("fwd"),
+                                gres.finger_px if gres else None, face_sig)
         cmd = self.ctl.update(res.target, res.target_distance_m, t, res.mode, res.search_dir, res.stopped)
         self._publish(res, cmd, header, gres, photo)
         return res, cmd
@@ -359,11 +362,13 @@ class FaceTrackNode(Node):
     def _process_frame(self, img, cam, header):
         t0 = time.monotonic()
         dets = self._detect(img)
-        if self.cfg.mode == "follow":
-            add_signatures(img, dets)   # clothes colours: recognise the followed person after a loss
+        face_sig = None
+        if self.cfg.mode == "follow":       # recognise the followed person after a loss
+            add_signatures(img, dets)       # by clothes colours
+            face_sig = self.face_id.on(img)   # by face
         gres = photo = None
         if self.gest is not None and self.pipe is not None:
-            gres, photo = self.gest.step(img, _stamp_s(header), self.pipe.gestures_allowed(), self.pipe.person_box())
+            gres, photo = self.gest.step(img, _stamp_s(header), self.pipe.gestures_allowed(), self.pipe.hand_owners())
             msg = self.pipe.on_gesture(gres.fired, gres.fired_px)
             if msg:
                 self.ctl.reset()
@@ -373,7 +378,7 @@ class FaceTrackNode(Node):
             if gres.fired == "video":
                 self.get_logger().info(f"video {'started: ' + gres.video if gres.video else 'stopped'}")
         self.stats["det_ms"] += (time.monotonic() - t0) * 1000
-        res, cmd = self._run(cam, dets, header, gres, photo)
+        res, cmd = self._run(cam, dets, header, gres, photo, face_sig)
         self._debug_outputs(img, res, cmd, header, gres)
         st = self.stats
         st["n"] += 1

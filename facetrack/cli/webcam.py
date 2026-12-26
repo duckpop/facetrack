@@ -25,6 +25,7 @@ from ..camera import CameraModel
 from ..control import AimController
 from ..detectors import make_detector
 from ..draw import MODE_KEYS, draw, draw_mode_bar
+from ..faceid import FaceId
 from ..hands import GestureEngine, try_make_hands
 from ..pipeline import FaceTrackPipeline, next_mode
 from .common import (Outputs, add_camera_args, add_output_args, add_pipeline_args, camera_from_args,
@@ -110,6 +111,7 @@ def main(argv=None) -> int:
     if is_image:
         pipe.cfg.tracker.min_hits = 1
     ctl = AimController(control_config_from_args(a))
+    face_id = FaceId(log=lambda m: print(f"[facetrack] {m}", file=sys.stderr))
     gest = None
     if a.gestures:
         hands = try_make_hands(log=lambda m: print(f"[facetrack] {m}", file=sys.stderr))
@@ -124,11 +126,13 @@ def main(argv=None) -> int:
         now = time.time() - t0
         pose, rng = current_pose(pipe.cfg, link)
         dets = detect(frame)
-        if pipe.cfg.mode == "follow":
-            add_signatures(frame, dets)   # clothes colours: recognise the person again after a loss
+        face_sig = None
+        if pipe.cfg.mode == "follow":     # recognise the person again after a loss
+            add_signatures(frame, dets)   # by clothes colours
+            face_sig = face_id.on(frame)  # by face
         gres = photo = None
         if gest is not None:
-            gres, photo = gest.step(frame, now, pipe.gestures_allowed(), pipe.person_box())
+            gres, photo = gest.step(frame, now, pipe.gestures_allowed(), pipe.hand_owners())
             msg = pipe.on_gesture(gres.fired, gres.fired_px)
             if msg:
                 ctl.reset()
@@ -139,7 +143,7 @@ def main(argv=None) -> int:
                 print(f"[facetrack] video {'started: ' + gres.video if gres.video else 'stopped'}", file=sys.stderr)
             if photo:
                 print(f"[facetrack] photo saved: {photo}", file=sys.stderr)
-        res = pipe.process(dets, now, pose, rng, gres.finger_px if gres else None)
+        res = pipe.process(dets, now, pose, rng, gres.finger_px if gres else None, face_sig)
         cmd = run_controller(ctl, res, now, link)
         outs.emit(res, cmd, pose, gres, photo)
         if a.save or not a.headless:

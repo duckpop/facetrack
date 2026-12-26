@@ -11,7 +11,7 @@ from __future__ import annotations
 import atexit
 import os
 import time
-from typing import List, Optional
+from typing import List, Optional, Sequence
 
 import cv2
 
@@ -22,8 +22,8 @@ from .types import BBox
 DEFAULT_MODEL_DIR = os.path.join(os.path.expanduser("~"), ".cache", "facetrack")
 GESTURE_FILE = "gesture_recognizer.task"
 VIDEO_FPS = 20
-# Hands further than about 1.5 m are too small for the model in the whole picture, so every other
-# frame it looks at a square this many face widths wide around the person (works to about 6 m).
+# Hands further than about 1.5 m are too small for the model in the whole picture, so it takes
+# turns between that and a square this many face widths wide around each person.
 ZOOM_FACES = 8
 
 GESTURE_URL = ("https://storage.googleapis.com/mediapipe-models/gesture_recognizer/"
@@ -81,19 +81,21 @@ class GestureEngine:
         self._flash_until = 0.0
         self._msg_until = 0.0
         self._msg = ""
-        self._zoom = False
+        self._view = 0   # 0 = the whole picture, 1.. = around that person
         self._writer = self._video = None
         self._video_t0, self._video_n = 0.0, 0
         atexit.register(self.stop_video)   # a video that is never closed can't be played
 
-    def _find_hands(self, img, t: float, person: Optional[BBox]) -> List[Hand]:
+    def _find_hands(self, img, t: float, people: Sequence[BBox]) -> List[Hand]:
         h, w = img.shape[:2]
         x0 = y0 = 0
-        side = int(ZOOM_FACES * person.w) if person is not None else w
-        if self._zoom and side < 0.8 * w:
-            cx, cy = person.center
-            x0, y0 = max(0, int(cx - side / 2)), max(0, int(cy - side / 2))
-            img = img[y0:int(cy + side / 2), x0:int(cx + side / 2)]
+        self._view %= len(people) + 1
+        if self._view:
+            person = people[self._view - 1]
+            side, (cx, cy) = ZOOM_FACES * person.w, person.center
+            if side < 0.8 * w:   # else they are near enough for the whole picture
+                x0, y0 = max(0, int(cx - side / 2)), max(0, int(cy - side / 2))
+                img = img[y0:int(cy + side / 2), x0:int(cx + side / 2)]
         k = 1.0
         if self.detect_width and img.shape[1] > self.detect_width:
             k = img.shape[1] / self.detect_width
@@ -112,14 +114,14 @@ class GestureEngine:
     def _say(self, t: float, msg: str) -> None:
         self._msg_until, self._msg = t + 2.0, msg
 
-    def step(self, img_bgr, t: float, allow, person: Optional[BBox] = None):
+    def step(self, img_bgr, t: float, allow, people: Sequence[BBox] = ()):
         """Returns (GestureResult, saved photo path or None).  img_bgr is the raw frame (photos
         and videos are saved without any overlay).  allow: gestures that count right now (see
-        FaceTrackPipeline.gestures_allowed).  person: a face to look for hands around."""
+        FaceTrackPipeline.gestures_allowed).  people: faces to look for hands around."""
         h, w = img_bgr.shape[:2]
-        g = self.tracker.update(self._find_hands(img_bgr, t, person), (w, h), t, allow)
+        g = self.tracker.update(self._find_hands(img_bgr, t, people), (w, h), t, allow)
         if not g.active:
-            self._zoom = not self._zoom   # nothing here: try the other view next time
+            self._view += 1   # nothing here: try the next view
         path = None
         if g.fired == "photo":
             path = self._path("photo", "jpg")

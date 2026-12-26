@@ -81,7 +81,7 @@ Distance was the hard part: a face box alone is a weak cue, especially at 192×1
 ```bash
 python -m venv .venv && source .venv/bin/activate      # Windows: .venv\Scripts\activate
 pip install -e ".[laptop]"
-facetrack-download-models          # YuNet face model, ~230 kB (gives eye landmarks)
+facetrack-download-models          # YuNet face detector (~230 kB), SFace face recognition (~37 MB), gestures (~8 MB)
 facetrack-webcam                   # default webcam, generic 70° diagonal FOV
 ```
 
@@ -107,7 +107,7 @@ facetrack-webcam --source photo.jpg --save out.jpg
 
 | Mode | Who it tracks | How the drone moves | Hand gestures |
 |---|---|---|---|
-| `follow` | the **first person it sees**, and nobody else. If they leave, it waits for them; it recognises them again by the colours of their clothes | turns, goes up/down, and moves **slowly** forward/back to keep `--follow-distance` (default 4 m, top speed 0.5 m/s). When the person is lost it **turns on the spot** toward where they were last seen until it finds them | **fist** only |
+| `follow` | the **first person it sees**, and nobody else. If they leave, it waits for them; it recognises them again **by their face**, or by the colours of their clothes when the face is too small or turned away | turns, goes up/down, and moves **slowly** forward/back to keep `--follow-distance` (default 4 m, top speed 0.5 m/s). When the person is lost it **turns on the spot** toward where they were last seen until it finds them | **fist** only |
 | `tripod` (default) | one person, whoever is there (keeps the same one while visible) | turns and goes up/down only, never forward/back | **point**: your fingertip counts like a second person, so the camera centres the box around you *and* your finger. A finger with no person = no tracking. Plus all the held gestures below |
 | `group` | everyone: centres the box around all faces | turns and goes up/down only | all the held gestures below |
 
@@ -120,7 +120,7 @@ Hold a gesture for about 0.6 s and it happens once; change your hand before doin
 | **two fingers** (victory sign) | starts a video, and stops it the next time | tripod, group, and follow once stopped |
 | **open palm** | takes a photo | tripod, group |
 
-A fist stops for anyone in view, not only the person being followed. It's a convenience, not a safety system: the hand model can miss it, so keep the RC switch at hand.
+Follow mode learns the face of whoever it locks onto, so after a stop it goes on with that person even if somebody else shows the thumbs up. Close to the camera anyone's fist stops the drone; past about 1.5 m follow mode only sees the hands of the person it follows. The fist is a convenience, not a safety system: the hand model can miss it, so keep the RC switch at hand.
 
 Switch instantly with keys **1** (follow), **2** (tripod), **3** (group) in the window (a bar at the top shows the active mode), `--mode follow|tripod|group` at start, `MODE FOLLOW` on the ESP32's USB serial, or `ros2 topic pub --once /facetrack/set_mode std_msgs/msg/String "{data: follow}"` in ROS 2. **R** (or `RESET`, or `/facetrack/reset_lock`) makes follow mode forget its person and lock onto the next one. Follow mode is meant to run on a Raspberry Pi on the drone: see [docs/RASPBERRY_PI.md](docs/RASPBERRY_PI.md).
 

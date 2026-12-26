@@ -43,10 +43,12 @@ For true ranging, add a forward rangefinder (ToF/LiDAR, used automatically as th
 ## Detection and tracking
 
 * "Group" aiming uses the middle of the box around all faces. With one person near and one far, it aims between them.
-* **Follow mode recognises its person by clothes colour only** (a hue/saturation histogram of the torso). Two
-  people in similar clothes can be confused, and very different lighting (walking from sun into shade) can make
-  it miss its person; then it keeps searching until they're recognised or you press R. On the ESP32 (no image)
-  it can't see clothes at all: after a loss it only takes someone back when exactly one person is in view.
+* **Follow mode recognises its person by face** (OpenCV's SFace), and by clothes colour only when the face can't be
+  judged: under about 21 pixels wide, in profile, or without the YuNet and SFace models. In those cases two people in
+  similar clothes can still be confused until the face is clear enough to check. Close relatives, masks, sunglasses,
+  motion blur and backlight make faces harder to tell apart. It is not a security check: a photo of you passes.
+  The face is learned at the start of each lock, kept in memory only and forgotten on R, a mode change or exit.
+  The Grove over USB uses clothes colour (with `--image`). On the ESP32 (no image) it can't see faces or clothes: after a loss it only takes someone back when exactly one person is in view.
 * **Follow mode searches forever** by turning on the spot while the person is lost. Set `search_yaw_dps` to 0
   to make it just hover, and keep a hand on the RC switch.
 * Follow mode keeps distance with the distance *estimate* (methods 1 + 2), which is roughly ±10–25 %.
@@ -58,7 +60,7 @@ For true ranging, add a forward rangefinder (ToF/LiDAR, used automatically as th
   model, so the finger target can't run there. An open-palm photo is possible on the Grove in principle (SenseCraft's
   rock-paper-scissors model, "paper" = open palm, plus `AT+ACTION` with `save_jpeg()` to its TF card), but it
   replaces the face model while it runs and isn't implemented.
-* The tracker matches by box overlap and position. Two people crossing can swap IDs (follow mode's clothes check helps after a loss, not during a crossing).
+* The tracker matches by box overlap and position. Two people crossing can swap IDs (follow mode checks the face every second and lets go if it has become somebody else's).
 * `MODEL_PERSON` and body-only detections **guess** the head position from the body box (`"guessed": true` in the JSON).
 * YuNet and Haar miss faces in profile, at steep angles, in backlight or with masks. Haar and the HOG body detector
   are older and produce more false positives, and OpenCV 5 removed them (hence the `opencv-python<5` pin).
@@ -71,6 +73,8 @@ Tested during development ([56 tests, kept in the git history](https://github.co
 * Camera model maths: the FOV, sensor and pixel-pitch builders, crop/scale, and distortion inversion.
 * Angle and distance maths, using synthetic faces with known 3D positions (methods recover the truth within 2 %).
 * Pipeline behaviour: two-method distances, group box, the three flight modes (follow lock + re-acquire by clothes + search, tripod finger target, group), the slow-follow ramp, head guessed from a body box, pose keypoints.
+* Follow mode's face recognition with YuNet, on simulated scenes made from still photos of public figures (LFW dataset),
+  not on live video or a Pi. Someone else in identical clothes was followed in 1 of 48 runs (48 of 48 with clothes colour alone).
 * SSCMA JSON parsing. The format comes from Seeed's protocol doc and driver source, not from a live module.
 * The C++ firmware core against Python (same numbers), and the whole sketch running on a PC with a fake
   Grove module, including MAVLink messages decoded with pymavlink.
