@@ -33,7 +33,7 @@ def add_pipeline_args(ap: argparse.ArgumentParser) -> None:
     g.add_argument("--mode", default="tripod", choices=MODES,
                    help="follow: lock on the first person and follow them (moves, searches when lost); "
                         "tripod: one person, turn + up/down only, hand gestures on; "
-                        "group: fit everyone, turn + up/down only, open-palm photo on")
+                        "group: fit everyone, turn + up/down only, hand gestures except pointing")
     g.add_argument("--face-width-m", type=float, default=DistanceConfig.face_width_m)
     g.add_argument("--ipd-m", type=float, default=DistanceConfig.ipd_m)
     g.add_argument("--person-height-m", type=float, default=DistanceConfig.person_height_m)
@@ -137,8 +137,12 @@ def result_json(res, cmd=None, gest=None, photo_path=None) -> str:
                          "pitch_deg": r(p.pitch_deg), "direction": p.direction}
     if res.search_dir:
         out["search"] = "right" if res.search_dir > 0 else "left"
+    if res.stopped:
+        out["stopped"] = True
     if gest is not None:
         out["gestures"] = [g for g in gest.gestures if g]
+        if gest.video:
+            out["video"] = gest.video
     if photo_path:
         out["photo"] = photo_path
     if cmd is not None:
@@ -232,7 +236,7 @@ def make_flight_link(a):
 
 def run_controller(ctl, res, now, link=None):
     """Command for this frame (and send it to the drone when --fly is on)."""
-    cmd = ctl.update(res.target, res.target_distance_m, now, res.mode, res.search_dir)
+    cmd = ctl.update(res.target, res.target_distance_m, now, res.mode, res.search_dir, res.stopped)
     if link is not None:
         link.send_command(cmd)
     return cmd

@@ -21,7 +21,7 @@ A Python library and ESP32 firmware that turn face and body boxes from any detec
 - Exact yaw and pitch angles from a camera model built from a calibration, the lens specs or just a field of view
 - A webcam app with JSON, CSV and UDP output, a ROS 2 package and a follow mode for a Raspberry Pi on the drone
 - Firmware for a XIAO ESP32S3 that reads a Grove Vision AI V2 over I2C and sends MAVLink to ArduPilot (off by default)
-- Hand gestures in tripod mode: point to bring your finger into the shot, hold an open palm to take a photo
+- Hand gestures: a fist stops the drone, thumbs up makes it follow you, two fingers start or stop a video, an open palm takes a photo, and pointing brings your finger into the shot
 
 ## 3. How it works
 
@@ -96,7 +96,7 @@ facetrack-webcam --persons                 # add the body detector -> body-heigh
 facetrack-webcam --persons --cam-height 1.1 --cam-tilt 10   # camera on a tripod: enables method 2
 facetrack-webcam --persons --mavlink udp:127.0.0.1:14550    # live height/attitude from a drone or ArduPilot SITL
 facetrack-webcam --mode group              # aim at the middle of everyone
-facetrack-webcam --gestures                 # tripod mode: finger joins you in the shot, open palm = photo (needs mediapipe, see docs/ROS2.md)
+facetrack-webcam --gestures                 # control it with your hands, see below (needs mediapipe, see docs/ROS2.md)
 facetrack-webcam --mode follow --follow-distance 5 --follow-speed 0.3   # follow one person, slowly
 facetrack-webcam --json --headless         # just print results (pipe into anything)
 facetrack-webcam --source clip.mp4 --save out.mp4
@@ -107,9 +107,20 @@ facetrack-webcam --source photo.jpg --save out.jpg
 
 | Mode | Who it tracks | How the drone moves | Hand gestures |
 |---|---|---|---|
-| `follow` | the **first person it sees**, and nobody else. If they leave, it waits for them; it recognises them again by the colours of their clothes | turns, goes up/down, and moves **slowly** forward/back to keep `--follow-distance` (default 4 m, top speed 0.5 m/s). When the person is lost it **turns on the spot** toward where they were last seen until it finds them | none |
-| `tripod` (default) | one person, whoever is there (keeps the same one while visible) | turns and goes up/down only, never forward/back | **point**: your fingertip counts like a second person, so the camera centres the box around you *and* your finger. A finger with no person = no tracking. **Open palm** held ~0.6 s = photo |
-| `group` | everyone: centres the box around all faces | turns and goes up/down only | **open palm** photo only |
+| `follow` | the **first person it sees**, and nobody else. If they leave, it waits for them; it recognises them again by the colours of their clothes | turns, goes up/down, and moves **slowly** forward/back to keep `--follow-distance` (default 4 m, top speed 0.5 m/s). When the person is lost it **turns on the spot** toward where they were last seen until it finds them | **fist** only |
+| `tripod` (default) | one person, whoever is there (keeps the same one while visible) | turns and goes up/down only, never forward/back | **point**: your fingertip counts like a second person, so the camera centres the box around you *and* your finger. A finger with no person = no tracking. Plus all the held gestures below |
+| `group` | everyone: centres the box around all faces | turns and goes up/down only | all the held gestures below |
+
+Hold a gesture for about 0.6 s and it happens once; change your hand before doing it again.
+
+| Gesture | What it does | Works in |
+|---|---|---|
+| **fist**, held up | stops: no movement commands, so the drone hovers until thumbs up or a mode change | every mode |
+| **thumbs up** | follows the person who shows it. After a stop in follow mode, goes on with the same person | tripod, group, and follow once stopped |
+| **two fingers** (victory sign) | starts a video, and stops it the next time | tripod, group, and follow once stopped |
+| **open palm** | takes a photo | tripod, group |
+
+A fist stops for anyone in view, not only the person being followed. It's a convenience, not a safety system: the hand model can miss it, so keep the RC switch at hand.
 
 Switch instantly with keys **1** (follow), **2** (tripod), **3** (group) in the window (a bar at the top shows the active mode), `--mode follow|tripod|group` at start, `MODE FOLLOW` on the ESP32's USB serial, or `ros2 topic pub --once /facetrack/set_mode std_msgs/msg/String "{data: follow}"` in ROS 2. **R** (or `RESET`, or `/facetrack/reset_lock`) makes follow mode forget its person and lock onto the next one. Follow mode is meant to run on a Raspberry Pi on the drone: see [docs/RASPBERRY_PI.md](docs/RASPBERRY_PI.md).
 

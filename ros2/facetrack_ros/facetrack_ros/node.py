@@ -21,8 +21,10 @@ Optional ``forward_range`` (sensor_msgs/Range) is used as the rangefinder cue.
 
 Flight mode (parameter ``mode``, G key in the window, or a std_msgs/String on facetrack/set_mode):
   follow  lock onto the first person, follow them slowly at follow_distance_m, turn to search when lost
-  tripod  one person, turn + up/down only; hand gestures (fingertip target, open-palm photo)
-  group   centre everyone, turn + up/down only; open-palm photo
+  tripod  one person, turn + up/down only; a pointing fingertip joins the shot
+  group   centre everyone, turn + up/down only
+Held hand gestures: fist = stop (all modes), and in tripod and group thumbs up = follow me,
+two fingers = start/stop a video, open palm = photo.
 std_msgs/Empty on facetrack/reset_lock (or R in the window): follow the next person seen.
 
 Publishes (all under facetrack/):
@@ -64,7 +66,7 @@ from facetrack.detectors import make_detector
 from facetrack.draw import MODE_KEYS, draw, draw_mode_bar
 from facetrack.geometry import CameraPose, pose_from_flight_controller
 from facetrack.hands import GestureEngine, try_make_hands
-from facetrack.pipeline import check_mode, mode_gestures, next_mode
+from facetrack.pipeline import check_mode, next_mode
 from facetrack.sscma import LABELS, SSCMASerial, parse_invoke
 
 from .capture import open_camera
@@ -127,7 +129,7 @@ class FaceTrackNode(Node):
         d("width", 1280)
         d("height", 720)
         d("fps", 30.0)
-        d("gestures", True)               # hand gestures (needs mediapipe), per mode: tripod point+photo, group photo
+        d("gestures", True)               # hand gestures (needs mediapipe), see above
         d("photo_dir", "~/facetrack_photos")
         d("gesture_model", "")
         d("fourcc", "")                   # webcam pixel format: "" = try MJPG first, or MJPG / YUYV
@@ -183,8 +185,7 @@ class FaceTrackNode(Node):
                 hands = try_make_hands(p("gesture_model") or None, log=self.get_logger().warning)
                 if hands is not None:
                     self.gest = GestureEngine(hands, p("photo_dir"), p("detect_width"))
-                    self.get_logger().info(f"hand gestures on (tripod: point + palm photo, group: palm photo) "
-                                           f"(saved to {self.gest.photo_dir})")
+                    self.get_logger().info(f"hand gestures on (photos and videos go to {self.gest.photo_dir})")
         if source == "image":
             # Keep only the newest frame: if detection is slower than the camera we skip
             # frames instead of falling behind.  Reliable by default: big raw images are
@@ -264,7 +265,7 @@ class FaceTrackNode(Node):
         except ValueError as e:
             self.get_logger().error(str(e))
             return
-        if mode == self.cfg.mode:
+        if mode == self.cfg.mode and not (self.pipe is not None and self.pipe.stopped):
             return
         if self.pipe is not None:
             self.pipe.set_mode(mode)
@@ -287,7 +288,7 @@ class FaceTrackNode(Node):
             self.pipe.set_camera(cam)
         t = _stamp_s(header)
         res = self.pipe.process(dets, t, self.current_pose(), self._get("fwd"), gres.finger_px if gres else None)
-        cmd = self.ctl.update(res.target, res.target_distance_m, t, res.mode, res.search_dir)
+        cmd = self.ctl.update(res.target, res.target_distance_m, t, res.mode, res.search_dir, res.stopped)
         self._publish(res, cmd, header, gres, photo)
         return res, cmd
 
@@ -361,8 +362,16 @@ class FaceTrackNode(Node):
         if self.cfg.mode == "follow":
             add_signatures(img, dets)   # clothes colours: recognise the followed person after a loss
         gres = photo = None
-        if self.gest is not None:
-            gres, photo = self.gest.step(img, _stamp_s(header), mode_gestures(self.cfg.mode))
+        if self.gest is not None and self.pipe is not None:
+            gres, photo = self.gest.step(img, _stamp_s(header), self.pipe.gestures_allowed(), self.pipe.person_box())
+            msg = self.pipe.on_gesture(gres.fired, gres.fired_px)
+            if msg:
+                self.ctl.reset()
+                self.get_logger().info(msg)
+                if gres.fired == "go":
+                    self._switched_at = time.monotonic()
+            if gres.fired == "video":
+                self.get_logger().info(f"video {'started: ' + gres.video if gres.video else 'stopped'}")
         self.stats["det_ms"] += (time.monotonic() - t0) * 1000
         res, cmd = self._run(cam, dets, header, gres, photo)
         self._debug_outputs(img, res, cmd, header, gres)
@@ -392,7 +401,7 @@ class FaceTrackNode(Node):
         draw(vis, res, self.pipe.camera, cmd)
         draw_mode_bar(vis, self.cfg.mode, time.monotonic() - self._switched_at,
                       "R new person  Q close" if show else "")
-        if self.gest is not None:
+        if gres is not None:
             self.gest.overlay(vis, gres, _stamp_s(header))
         if show:
             cv2.imshow("facetrack", vis)

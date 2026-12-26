@@ -150,3 +150,4 @@ class FrameResult:
     target_bbox: Optional[BBox] = None                 # the box being centred
     search_dir: int = 0                                # follow mode, target lost: +1 turn right, -1 left
     target_face: Optional[FaceResult] = None           # the followed person (None in group mode)
+    stopped: bool = False                              # stopped by a fist: the controller must hover

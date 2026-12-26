@@ -71,7 +71,9 @@ def draw(img, res: FrameResult, cam: CameraModel, command: Command):
         tb = res.target_bbox
         _box(img, tb, (0, 255, 255), 2)
         _text(img, "person + finger", (int(tb.x), int(tb.y2) + 18), 0.55, (0, 255, 255), 2)
-    if res.target_kind == "lost":
+    if res.stopped:
+        _text(img, "STOPPED - thumbs up to follow", (w // 2 - 230, 140), 0.9, (0, 0, 255), 2)
+    elif res.target_kind == "lost":
         side = "right" if res.search_dir > 0 else "left"
         _text(img, f"LOST - searching {side}", (w // 2 - 120, 75), 0.9, (0, 0, 255), 2)
     if res.target is not None:
@@ -92,33 +94,41 @@ HAND_EDGES = [(0, 1), (1, 2), (2, 3), (3, 4), (0, 5), (5, 6), (6, 7), (7, 8), (5
               (11, 12), (9, 13), (13, 14), (14, 15), (15, 16), (13, 17), (0, 17), (17, 18), (18, 19), (19, 20)]
 
 
-def draw_gestures(img, g, flash: float, photo_text: str):
-    """Hands, open-palm progress and a photo flash (the fingertip target is drawn by draw())."""
+HAND_COLORS = {"point": (0, 255, 255), "open_palm": (255, 200, 0), "fist": (0, 0, 255), "thumbs_up": (80, 220, 80),
+               "two_fingers": (255, 80, 255)}   # BGR
+HOLD_HINTS = {"photo": "hold for photo", "stop": "hold to stop", "go": "hold to follow", "video": "hold for video"}
+
+
+def draw_gestures(img, g, flash: float, message: str):
+    """Hands, hold progress, recording sign and a photo flash (the fingertip target is drawn by draw())."""
+    h, w = img.shape[:2]
     for hand, kind in zip(g.hands, g.gestures):
-        col = (0, 255, 255) if kind == "point" else ((255, 200, 0) if kind == "open_palm" else (200, 200, 200))
+        col = HAND_COLORS.get(kind, (200, 200, 200))
         lm = hand.landmarks
         for a, b in HAND_EDGES:
             cv2.line(img, _i(lm[a]), _i(lm[b]), col, 2, cv2.LINE_AA)
         if kind:
             _text(img, kind.replace("_", " "), _i((lm[0][0], lm[0][1] + 20)), 0.6, col, 2)
-    if 0 < g.palm_progress < 1:
-        h, w = img.shape[:2]
-        cv2.rectangle(img, (w // 2 - 100, 70), (w // 2 - 100 + int(200 * g.palm_progress), 82), (255, 200, 0), -1)
-        _text(img, "hold for photo", (w // 2 - 80, 64), 0.55, (255, 200, 0), 2)
+    if 0 < g.progress < 1:
+        cv2.rectangle(img, (w // 2 - 100, 70), (w // 2 - 100 + int(200 * g.progress), 82), (255, 200, 0), -1)
+        _text(img, HOLD_HINTS[g.holding], (w // 2 - 80, 64), 0.55, (255, 200, 0), 2)
+    if g.video:
+        cv2.circle(img, (w - 78, 62), 8, (0, 0, 255), -1, cv2.LINE_AA)
+        _text(img, "REC", (w - 62, 69), 0.7, (0, 0, 255), 2)
     if flash > 0:
         white = img.copy()
         white[:] = 255
         cv2.addWeighted(white, min(0.8, flash), img, 1 - min(0.8, flash), 0, dst=img)
-    if photo_text:
-        _text(img, photo_text, (10, 110), 0.7, (0, 0, 255), 2)
+    if message:
+        _text(img, message, (10, 110), 0.7, (0, 0, 255), 2)
 
 
 # Keys 1/2/3 switch the flight mode in the laptop app and the ROS 2 window.
 MODE_KEYS = {ord(str(i)): m for i, m in enumerate(MODES, 1)}
 MODE_COLORS = {"follow": (60, 180, 255), "tripod": (80, 220, 80), "group": (255, 80, 255)}   # BGR
-MODE_HINTS = {"follow": "locks onto one person, follows slowly",
-              "tripod": "one person, turn + up/down, finger + palm photo",
-              "group": "fits everyone, turn + up/down, palm photo"}
+MODE_HINTS = {"follow": "locks onto one person, follows slowly, fist = stop",
+              "tripod": "one person, turn + up/down, all gestures",
+              "group": "fits everyone, turn + up/down, gestures"}
 
 
 def draw_mode_bar(img, mode: str, since_switch: float, extra: str = ""):

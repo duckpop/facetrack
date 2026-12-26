@@ -109,7 +109,7 @@ A value of `.nan` means "not available". For example, method 2 shows `.nan` unti
 
 Record a test run with `ros2 bag record /facetrack/result /facetrack/distance /facetrack/aim`.
 
-## Hand gestures (tripod: finger + photo, group: photo)
+## Hand gestures
 
 Install once (the `--no-deps` matters: mediapipe would otherwise pull in a second OpenCV that breaks the apt one):
 
@@ -125,10 +125,18 @@ Which ones work depends on the mode:
 * **tripod, point** with your index finger: a yellow dot sits on your fingertip, and the fingertip counts like a
   second person. The camera centres the yellow box around you **and** your finger (`"target": "face:1+finger"`).
   A finger with nobody in view does nothing. The fingertip direction is on `/facetrack/finger`.
+* **every mode, fist** held up for about 0.6 s: stops. `/facetrack/cmd` is all zeros until you show thumbs up or set a
+  mode (setting the same mode again works too).
+* **tripod and group, thumbs up**: switches to follow, locked onto the person who showed it. In follow mode it only
+  works after a fist, and goes on with the same person.
+* **tripod and group (and follow once stopped), two fingers**: starts a video, and stops it the next time. The plain
+  camera picture is saved to `~/facetrack_photos/video_<date>_<time>.mp4`.
 * **tripod and group, open palm** held still for about 0.6 s (a bar fills up) takes a photo: the screen flashes and
   the plain camera frame (no boxes) is saved to `~/facetrack_photos/photo_<date>_<time>.jpg` and published on
   `/facetrack/photo`. Lower your hand before the next photo; there's a 3 s gap between photos.
-* **follow**: no gestures (the hand model isn't even run, which saves CPU on a Pi).
+* **follow**: only the fist until you've stopped, so nothing else you do with your hands disturbs it.
+* Hands are looked for in the whole picture and, every other frame, close around the person, because a hand further
+  than about 1.5 m is too small for the model in the whole picture.
 * Turn off with `gestures:=false`; change the folder with `photo_dir:=/some/dir`. Gestures cost about 20–25 ms a frame.
 
 ## Changing mode while it runs

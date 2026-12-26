@@ -24,22 +24,20 @@ from .types import BBox, Detection, FaceResult, FrameResult, GroupResult, Point
 # The three flight modes:
 #   follow  lock onto the first person seen and only ever follow them (recognised again by
 #           their clothes after being lost); the drone moves to keep its distance and turns
-#           to search when they are gone.  No hand gestures.
+#           to search when they are gone.  Hand gestures: only a fist, to stop.
 #   tripod  one person, whoever is there; the drone only turns and goes up/down.  Hand
 #           gestures: pointing adds the fingertip as a target point, open palm takes a photo.
-#   group   centre the box around everyone; turn and up/down only.  Open-palm photo only.
+#   group   centre the box around everyone; turn and up/down only.  Open palm takes a photo.
+# In tripod and group a fist stops the drone too, thumbs up switches to follow, and two fingers
+# start or stop a video.
 MODES = ("follow", "tripod", "group")
-MODE_GESTURES = {"follow": (), "tripod": ("point", "photo"), "group": ("photo",)}
+MODE_GESTURES = {"follow": ("stop",), "tripod": ("point", "photo", "stop", "go", "video"),
+                 "group": ("photo", "stop", "go", "video")}
 
 
 def check_mode(mode: str) -> None:
     if mode not in MODES:
         raise ValueError(f"mode must be one of {MODES}, got {mode!r}")
-
-
-def mode_gestures(mode: str):
-    """Hand gestures active in a mode: subset of ("point", "photo")."""
-    return MODE_GESTURES[mode]
 
 
 def next_mode(mode: str) -> str:
@@ -118,6 +116,8 @@ class FaceTrackPipeline:
         self.locked_id: Optional[int] = None
         self.lock_sig: Optional[tuple] = None
         self.follow_lost = False
+        self.stopped = False              # a fist was shown: hover until thumbs up or a mode change
+        self.last: Optional[FrameResult] = None
         self._last_yaw = 0.0
 
     def set_camera(self, camera: CameraModel) -> None:
@@ -208,9 +208,38 @@ class FaceTrackPipeline:
         self.follow_lost = False
 
     def set_mode(self, mode: str) -> None:
+        """Also ends a stop.  Setting follow again while following keeps the same person."""
         check_mode(mode)
-        self.cfg.mode = mode
-        self.reset_lock()
+        self.stopped = False
+        if mode != self.cfg.mode:
+            self.cfg.mode = mode
+            self.reset_lock()
+
+    # -------------------------------------------------------------- gestures
+    def gestures_allowed(self):
+        """Hand gestures that count right now.  Once stopped, follow mode also takes thumbs up
+        (go on) and two fingers (video)."""
+        return MODE_GESTURES[self.cfg.mode] + (("go", "video") if self.stopped and self.cfg.mode == "follow" else ())
+
+    def person_box(self) -> Optional[BBox]:
+        """Face to look for hands around: the tracked person, or the nearest one in group mode."""
+        if self.last is None or not self.last.faces:
+            return None
+        return (self.last.target_face or max(self.last.faces, key=lambda f: f.bbox.area)).bbox
+
+    def on_gesture(self, action: str, hand_px: Point) -> Optional[str]:
+        """Act on "stop" or "go" (thumbs up).  Returns a message when something changed."""
+        if action == "stop" and not self.stopped:
+            self.stopped = True
+            return "fist: stopped (thumbs up to follow, or pick a mode)"
+        if action == "go":
+            started = self.cfg.mode != "follow"
+            self.set_mode("follow")
+            if started and self.last is not None and self.last.faces:   # follow whoever owns the hand
+                self.locked_id = min(self.last.faces, key=lambda f: math.dist(f.bbox.center, hand_px)
+                                     / max(f.bbox.w, 1.0)).track_id
+            return "thumbs up: following"
+        return None
 
     # ------------------------------------------------------------------ main
     def process(
@@ -283,5 +312,6 @@ class FaceTrackPipeline:
             elif mode == "follow" and self.follow_lost:
                 kind = "lost"
                 search = 1 if self._last_yaw >= 0 else -1   # turn the way they were last seen
-        return FrameResult(timestamp, faces, group, target, kind, tdist, tsize, tground,
-                           finger, mode, tbox, search, sel)
+        self.last = FrameResult(timestamp, faces, group, target, kind, tdist, tsize, tground,
+                                finger, mode, tbox, search, sel, self.stopped)
+        return self.last

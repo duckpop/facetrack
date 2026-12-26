@@ -26,7 +26,7 @@ from ..control import AimController
 from ..detectors import make_detector
 from ..draw import MODE_KEYS, draw, draw_mode_bar
 from ..hands import GestureEngine, try_make_hands
-from ..pipeline import FaceTrackPipeline, mode_gestures, next_mode
+from ..pipeline import FaceTrackPipeline, next_mode
 from .common import (Outputs, add_camera_args, add_output_args, add_pipeline_args, camera_from_args,
                      control_config_from_args, current_pose, make_flight_link, pipeline_config_from_args,
                      run_controller)
@@ -69,9 +69,10 @@ def main(argv=None) -> int:
     ap.add_argument("--known-distance", type=float, help="metres, for the K self-calibration key")
     ap.add_argument("--max-frames", type=int, default=0)
     ap.add_argument("--gestures", action="store_true",
-                    help="hand gestures (needs mediapipe). tripod mode: point = the fingertip joins the person "
-                         "in the shot, hold an open palm = photo. group mode: photo only. follow: none")
-    ap.add_argument("--photo-dir", default="~/facetrack_photos")
+                    help="hand gestures (needs mediapipe), held for a moment: fist = stop, thumbs up = follow me, "
+                         "two fingers = start/stop a video, open palm = photo; in tripod mode a pointing fingertip "
+                         "joins the person in the shot. follow mode: only the fist, until stopped")
+    ap.add_argument("--photo-dir", default="~/facetrack_photos", help="where photos and videos are saved")
     ap.add_argument("--save", help="write the annotated frame(s) here (image path, or video .mp4/.avi)")
     add_camera_args(ap)
     add_pipeline_args(ap)
@@ -127,7 +128,15 @@ def main(argv=None) -> int:
             add_signatures(frame, dets)   # clothes colours: recognise the person again after a loss
         gres = photo = None
         if gest is not None:
-            gres, photo = gest.step(frame, now, mode_gestures(pipe.cfg.mode))
+            gres, photo = gest.step(frame, now, pipe.gestures_allowed(), pipe.person_box())
+            msg = pipe.on_gesture(gres.fired, gres.fired_px)
+            if msg:
+                ctl.reset()
+                print(f"[facetrack] {msg}", file=sys.stderr)
+                if gres.fired == "go":
+                    switched_at = time.time()
+            if gres.fired == "video":
+                print(f"[facetrack] video {'started: ' + gres.video if gres.video else 'stopped'}", file=sys.stderr)
             if photo:
                 print(f"[facetrack] photo saved: {photo}", file=sys.stderr)
         res = pipe.process(dets, now, pose, rng, gres.finger_px if gres else None)
@@ -154,7 +163,7 @@ def main(argv=None) -> int:
             new_mode = MODE_KEYS.get(key)
             if key == ord("g"):
                 new_mode = next_mode(pipe.cfg.mode)
-            if new_mode and new_mode != pipe.cfg.mode:
+            if new_mode and (new_mode != pipe.cfg.mode or pipe.stopped):
                 pipe.set_mode(new_mode)
                 ctl.reset()
                 switched_at = time.time()
