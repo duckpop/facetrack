@@ -4,6 +4,7 @@
     python -m facetrack.cli.webcam --dfov 78 --persons  # your lens's FOV + body detector
     python -m facetrack.cli.webcam --calib cam.json --json
     python -m facetrack.cli.webcam --csv run1.csv --udp 127.0.0.1:5005   # log + stream to another program
+    python -m facetrack.cli.webcam --source 0 --right-source 1 --stereo stereo.json   # two cameras: real distance
     python -m facetrack.cli.webcam --known-distance 1.0 # stand 1 m away, press K to self-calibrate
 
 Modes (--mode, or press G):  follow | tripod | group   (see README "Flight modes")
@@ -21,6 +22,7 @@ import time
 import cv2
 
 from ..camera import CameraModel
+from ..capture import is_image, open_pair, open_source
 from ..control import AimController
 from ..detectors import make_detector
 from ..draw import MODE_KEYS, draw, draw_mode_bar
@@ -32,34 +34,14 @@ from .common import (Outputs, add_camera_args, add_output_args, add_pipeline_arg
                      pipeline_config_from_args, run_controller)
 
 
-class PiCamera:
-    """Raspberry Pi camera module via picamera2 (apt install python3-picamera2), with the
-    two VideoCapture methods this app uses."""
-
-    def __init__(self, width: int, height: int):
-        from picamera2 import Picamera2
-        self.cam = Picamera2()
-        # "RGB888" in picamera2 is stored B, G, R: exactly what OpenCV expects
-        self.cam.configure(self.cam.create_video_configuration(main={"size": (width, height), "format": "RGB888"}))
-        self.cam.start()
-
-    def isOpened(self) -> bool:
-        return True
-
-    def set(self, *args) -> bool:
-        return False
-
-    def read(self):
-        return True, self.cam.capture_array()
-
-    def release(self) -> None:
-        self.cam.stop()
-
-
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--source", default="0",
-                    help="camera index, video file, stream URL, image file, or 'picam' (Raspberry Pi camera module)")
+                    help="camera index, video file, stream URL, image file, or picam0 / picam1 (Raspberry Pi camera modules)")
+    ap.add_argument("--right-source", help="the right-hand camera of a pair (--source is the left one, seen from "
+                                           "behind the cameras); needs --stereo")
+    ap.add_argument("--stereo", help="two-camera calibration file from facetrack-calibrate --right-source; "
+                                     "replaces the camera specs below")
     ap.add_argument("--width", type=int, default=1280, help="requested capture width")
     ap.add_argument("--height", type=int, default=720, help="requested capture height")
     ap.add_argument("--detector", default="auto", choices=["auto", "yunet", "haar"])
@@ -80,35 +62,45 @@ def main(argv=None) -> int:
     add_output_args(ap)
     a = ap.parse_args(argv)
 
-    is_image = a.source.lower().endswith((".jpg", ".jpeg", ".png", ".bmp"))
-    cap = None
-    if is_image:
+    if bool(a.stereo) != bool(a.right_source):
+        ap.error("two cameras need both --right-source and --stereo (from facetrack-calibrate --right-source)")
+    still = is_image(a.source)
+    cap = right = depth = None
+    if still:
         frame = cv2.imread(a.source)
-        if frame is None:
-            print(f"cannot read {a.source}", file=sys.stderr)
+        if a.stereo:
+            right = cv2.imread(a.right_source)
+        if frame is None or (a.stereo and right is None):
+            print(f"cannot read {a.source if frame is None else a.right_source}", file=sys.stderr)
             return 1
     else:
-        src = int(a.source) if a.source.isdigit() else a.source
-        cap = PiCamera(a.width, a.height) if a.source == "picam" else cv2.VideoCapture(src)
+        cap = (open_pair(a.source, a.right_source, a.width, a.height, log) if a.stereo
+               else open_source(a.source, a.width, a.height))
         if not cap.isOpened():
-            print(f"cannot open {a.source}", file=sys.stderr)
+            print(f"cannot open {a.source}" + (f" and {a.right_source}" if a.stereo else ""), file=sys.stderr)
             return 1
-        cap.set(cv2.CAP_PROP_FRAME_WIDTH, a.width)
-        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, a.height)
         ok, frame = cap.read()
         if not ok:
             print("camera returned no frames", file=sys.stderr)
             return 1
+        if a.stereo:
+            frame, right = frame
     h, w = frame.shape[:2]  # what the camera actually gives, not what we asked for
 
-    cam = camera_from_args(a, w, h)
+    if a.stereo:
+        from ..stereo import StereoDepth, StereoRig
+        depth = StereoDepth(StereoRig.load(a.stereo).scaled(w, h), log)
+        cam = depth.rig.left
+        log(f"two cameras, {depth.rig.baseline_m * 100:.1f} cm apart")
+    else:
+        cam = camera_from_args(a, w, h)
     log(f"camera {cam.name or '?'}: {w}x{h}, fx={cam.fx:.1f} fy={cam.fy:.1f}, "
         f"HFOV {cam.hfov_deg:.1f}°, VFOV {cam.vfov_deg:.1f}°")
     detect = make_detector(a.detector, a.persons, a.yunet_model)
     pipe = FaceTrackPipeline(cam, pipeline_config_from_args(a))
     # face box height differs per detector
     pipe.cfg.distance.face_height_m = pipe.cfg.distance.face_width_m * detect.face_box_aspect
-    if is_image:
+    if still:
         pipe.cfg.tracker.min_hits = 1
     ctl = AimController(control_config_from_args(a))
     face_id = FaceId(log)
@@ -133,7 +125,8 @@ def main(argv=None) -> int:
             gres = gest.step(frame, now, pipe)
             if pipe.cfg.mode != mode:
                 switched_at = time.time()
-        res = pipe.process(dets, now, pose, rng, gres.finger_px if gres else None, face_sig)
+        res = pipe.process(dets, now, pose, rng, gres.finger_px if gres else None, face_sig,
+                           depth.on(frame, right) if depth else None)
         cmd = run_controller(ctl, res, now, link)
         outs.emit(res, cmd, pose, gres)
         if a.save or not a.headless:
@@ -151,7 +144,7 @@ def main(argv=None) -> int:
                     cv2.imwrite(a.save, frame)
         if not a.headless:
             cv2.imshow("facetrack", frame)
-            key = cv2.waitKey(0 if is_image else 1) & 0xFF
+            key = cv2.waitKey(0 if still else 1) & 0xFF
             if key == ord("q") or key == 27:
                 break
             new_mode = MODE_KEYS.get(key)
@@ -167,7 +160,9 @@ def main(argv=None) -> int:
             if key == ord("s"):
                 pipe.camera.save_json("camera.json")
                 log("saved camera.json")
-            if key == ord("k"):
+            if key == ord("k") and depth:
+                log("K is not needed with --stereo")
+            elif key == ord("k"):
                 faces = [f for f in res.faces if not f.derived_from_person]
                 if not a.known_distance or not faces:
                     log("K needs --known-distance and a visible face")
@@ -177,11 +172,13 @@ def main(argv=None) -> int:
                                                                     pipe.cfg.distance.face_width_m)
                     log(f"self-calibrated: fx=fy={cam.fx:.1f}px, HFOV {cam.hfov_deg:.1f}° (press S to save)")
         n += 1
-        if is_image or (a.max_frames and n >= a.max_frames):
+        if still or (a.max_frames and n >= a.max_frames):
             break
         ok, frame = cap.read()
         if not ok:
             break
+        if a.stereo:
+            frame, right = frame
     if cap is not None:
         cap.release()
     if writer is not None:

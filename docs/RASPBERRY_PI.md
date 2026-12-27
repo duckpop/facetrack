@@ -15,6 +15,8 @@ been run on a PC (including the exact MAVLink messages). Do the steps in order.
 
 * Raspberry Pi 5 (best) or Pi 4, 64-bit Raspberry Pi OS (Bookworm or newer).
 * A camera: the Pi camera module (`--source picam`) or any USB webcam (`--source 0`).
+* Optional: a second identical camera about 20 cm to the right, for real distance instead of an estimate. A Pi 5 has two
+  camera connectors. See [STEREO.md](STEREO.md) (`--source picam0 --right-source picam1 --stereo stereo.json`).
 * Wire the flight controller's TELEM2 port to the Pi's UART: FC TX to Pi GPIO15 (RX), FC RX to Pi GPIO14 (TX), GND
   to GND. Don't power the Pi from the TELEM port.
 * On the Pi: `sudo raspi-config` → Interface Options → Serial Port → login shell **No**, serial hardware **Yes**,
@@ -78,7 +80,7 @@ facetrack-webcam --source picam --width 640 --height 480 --dfov 66 --headless \
   to LOITER or another mode is your instant kill switch. Commands also stop on their own about 3 s after the Pi stops.
 * `--follow-speed` is the top speed in m/s (0.3 is a slow walk). `--accel` (default 0.5 m/s²) sets how gently it
   speeds up and slows down.
-* `--follow-distance` uses the distance estimate (±10–25 %). Leave extra room.
+* `--follow-distance` uses the distance estimate (±10–25 %) unless you have [two cameras](STEREO.md). Leave extra room.
 * `--search-yaw 0` makes it hover instead of turning when it loses you.
 * Tripod and group modes work the same way (`--mode tripod`): the drone only turns and goes up/down.
 

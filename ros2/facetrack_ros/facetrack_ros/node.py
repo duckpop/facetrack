@@ -8,6 +8,9 @@ Input (parameter ``input``):
   grove  read a Seeed Grove Vision AI V2 over USB serial; detection runs on the
          module, no image needed (``grove_port``, ``grove_model``, ``grove_size``)
 
+Two cameras (input webcam): ``right_device`` + ``stereo`` (file from facetrack-calibrate
+--right-source) measure the real distance; ``device`` is the left camera.
+
 Camera intrinsics: from ``camera_info`` when it is published, else from the
 parameters calib / focal_mm+sensor_w_mm / hfov_deg / dfov_deg.
 
@@ -30,7 +33,8 @@ std_msgs/Empty on facetrack/reset_lock (or R in the window): follow the next per
 Publishes (all under facetrack/):
   result       std_msgs/String               full JSON per frame (same as the laptop --json)
   aim          geometry_msgs/Vector3Stamped  x = yaw deg (+ right), y = pitch deg (+ up), z = distance m
-  distance     geometry_msgs/Vector3Stamped  x = best distance, y = method 1 (size), z = method 2 (ground); NaN = n/a
+  distance     geometry_msgs/Vector3Stamped  x = best distance (two cameras if used), y = method 1 (size),
+                                             z = method 2 (ground); NaN = n/a
   cmd          geometry_msgs/Twist           angular.z yaw rate rad/s (+ = LEFT, REP-103), linear.z climb m/s
                                              (+ = up), linear.x forward m/s (follow mode only),
                                              angular.y gimbal pitch rate rad/s (+ = DOWN; vertical:=gimbal)
@@ -60,6 +64,7 @@ from sensor_msgs.msg import CameraInfo, CompressedImage, Image, Range
 from std_msgs.msg import Empty, Header, String
 
 from facetrack import AimController, CameraModel, ControlConfig, FaceTrackPipeline, PipelineConfig
+from facetrack.capture import StereoCamera
 from facetrack.cli.common import result_json
 from facetrack.detectors import make_detector, shrink
 from facetrack.draw import MODE_KEYS, draw, draw_mode_bar
@@ -68,6 +73,7 @@ from facetrack.geometry import CameraPose, pose_from_flight_controller
 from facetrack.hands import GestureEngine, try_make_hands
 from facetrack.pipeline import next_mode
 from facetrack.sscma import LABELS, SSCMASerial, parse_invoke
+from facetrack.stereo import StereoDepth, StereoRig
 
 from .capture import open_camera
 from .img import from_bgr, to_bgr
@@ -133,6 +139,8 @@ class FaceTrackNode(Node):
         d("photo_dir", "~/facetrack_photos")
         d("gesture_model", "")
         d("fourcc", "")                   # webcam pixel format: "" = try MJPG first, or MJPG / YUYV
+        d("right_device", "")             # second camera (with stereo): real distance, see docs/STEREO.md
+        d("stereo", "")                   # two-camera calibration file
         d("grove_port", "/dev/ttyACM0")
         d("grove_model", "face")          # face | person | pose | coco
         d("grove_size", "240x240")
@@ -267,13 +275,13 @@ class FaceTrackNode(Node):
         self.pipe.reset_lock()
         self.get_logger().info("lock cleared: following the next person seen")
 
-    def _run(self, cam, dets, header, gres=None, face_sig=None):
+    def _run(self, cam, dets, header, gres=None, face_sig=None, depth=None):
         if cam != self.pipe.camera:
             self.pipe.camera = cam
             self.get_logger().info(f"camera {cam.name}: {cam.width}x{cam.height}, HFOV {cam.hfov_deg:.1f} deg")
         t = _stamp_s(header)
         res = self.pipe.process(dets, t, self.current_pose(), self._get("fwd"),
-                                gres.finger_px if gres else None, face_sig)
+                                gres.finger_px if gres else None, face_sig, depth)
         cmd = self.ctl.update(res.target, res.target_distance_m, t, res.mode, res.search_dir)
         self._publish(res, cmd, header, gres)
         return res, cmd
@@ -291,15 +299,24 @@ class FaceTrackNode(Node):
 
     def _open_webcam(self):
         p = self._p
-        dev = p("device")
-        self.cap, frame, how = open_camera(dev, p("width"), p("height"), p("fps"),
-                                           log=self.get_logger().warning, fourcc=p("fourcc"))
+        dev, right_dev, warn = p("device"), p("right_device"), self.get_logger().warning
+        if bool(right_dev) != bool(p("stereo")):
+            raise ValueError("two cameras need both right_device and stereo (from facetrack-calibrate --right-source)")
+        self.cap, frame, how = open_camera(dev, p("width"), p("height"), p("fps"), log=warn, fourcc=p("fourcc"))
         self.is_file = how == "file"
         h, w = frame.shape[:2]
-        self.webcam_cam = camera_from_params(self, w, h)
+        self.stereo = None
+        if right_dev:
+            right = open_camera(right_dev, p("width"), p("height"), p("fps"), log=warn, fourcc=p("fourcc"))[0]
+            self.cap = StereoCamera(self.cap, right, warn)
+            self.stereo = StereoDepth(StereoRig.load(p("stereo")).scaled(w, h), warn)
+            self.webcam_cam = self.stereo.rig.left
+            self.get_logger().info(f"two cameras, {self.stereo.rig.baseline_m * 100:.1f} cm apart")
+        else:
+            self.webcam_cam = camera_from_params(self, w, h)
         self.get_logger().info(f"webcam {dev} ({how}): {w}x{h} @ {self.cap.get(cv2.CAP_PROP_FPS):.0f} fps reported, "
                                f"HFOV {self.webcam_cam.hfov_deg:.1f} deg ({self.webcam_cam.name})")
-        self._frame = frame               # the newest one, until it is processed
+        self._frame = None                # the newest one (a pair with two cameras), until it is processed
         self._lock = threading.Lock()
         self._running = True
         threading.Thread(target=self._grab_loop, daemon=True).start()
@@ -324,8 +341,13 @@ class FaceTrackNode(Node):
     def _on_webcam_tick(self):
         with self._lock:
             frame, self._frame = self._frame, None
-        if frame is not None:
-            self._process_frame(frame, self.webcam_cam, self._header("camera"))
+        if frame is None:
+            return
+        depth = None
+        if self.stereo is not None:
+            frame, right = frame
+            depth = self.stereo.on(frame, right)
+        self._process_frame(frame, self.webcam_cam, self._header("camera"), depth)
 
     def _header(self, frame_id) -> Header:
         return Header(stamp=self.get_clock().now().to_msg(), frame_id=frame_id)
@@ -338,7 +360,7 @@ class FaceTrackNode(Node):
             d.landmarks = {n: (x * k, y * k) for n, (x, y) in d.landmarks.items()}
         return dets
 
-    def _process_frame(self, img, cam, header):
+    def _process_frame(self, img, cam, header, depth=None):
         t0 = time.monotonic()
         dets = self._detect(img)
         mode = self.cfg.mode
@@ -349,7 +371,7 @@ class FaceTrackNode(Node):
             if self.cfg.mode != mode:
                 self._switched_at = time.monotonic()
         self.stats["det_ms"] += (time.monotonic() - t0) * 1000
-        res, cmd = self._run(cam, dets, header, gres, face_sig)
+        res, cmd = self._run(cam, dets, header, gres, face_sig, depth)
         self._debug_outputs(img, res, cmd, header, gres)
         st = self.stats
         st["n"] += 1

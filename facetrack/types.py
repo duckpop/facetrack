@@ -109,9 +109,10 @@ class FaceResult:
     score: float
     aim: Aim
     distances: List[DistanceEstimate]     # every individual cue that worked
-    distance_m: Optional[float]           # best overall estimate: methods 1 + 2 (+ rangefinder) combined
+    distance_m: Optional[float]           # best overall: two cameras if they could measure it, else methods 1 + 2 (+ rangefinder)
     distance_size_m: Optional[float] = None    # METHOD 1: all body-size cues fused
     distance_ground_m: Optional[float] = None  # METHOD 2: ground-plane geometry (height + tilt)
+    distance_stereo_m: Optional[float] = None  # METHOD 3: measured with two cameras; None = couldn't
     distance_range_m: Optional[float] = None   # optional rangefinder reading, if on target
     ground_distance_m: Optional[float] = None  # horizontal distance to the person's feet (method 2)
     derived_from_person: bool = False     # True if the face box was guessed from a body box
@@ -138,6 +139,7 @@ class FrameResult:
     target_distance_m: Optional[float]
     target_distance_size_m: Optional[float] = None     # method 1 for the target
     target_distance_ground_m: Optional[float] = None   # method 2 for the target
+    target_distance_stereo_m: Optional[float] = None   # method 3 (two cameras) for the target
     finger: Optional[Aim] = None                       # tip of a pointing finger (tripod mode), if any
     mode: str = "tripod"                               # follow | tripod | group
     target_bbox: Optional[BBox] = None                 # the box being centred

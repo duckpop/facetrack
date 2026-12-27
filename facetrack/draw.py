@@ -43,6 +43,8 @@ def draw(img, res: FrameResult, cam: CameraModel, command: Command):
             lines.append(f"1 size: {f.distance_size_m:.2f} m")
         if f.distance_ground_m is not None:
             lines.append(f"2 ground: {f.distance_ground_m:.2f} m")
+        if f.distance_stereo_m is not None:
+            lines.append(f"3 stereo: {f.distance_stereo_m:.2f} m")
         if f.distance_range_m is not None:
             lines.append(f"range: {f.distance_range_m:.2f} m")
         if f.distance_m is not None:
