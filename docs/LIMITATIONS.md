@@ -2,7 +2,7 @@
 
 ## Distance is an estimate, not a measurement
 
-A single camera can't measure depth ([two cameras](STEREO.md) can). With one camera, every method assumes a body part has an *average* size:
+A single camera can't measure depth. Every method assumes a body part has an *average* size:
 
 * **People differ.** Adult inter-pupillary distance ranges from about 54 to 74 mm, and face widths vary similarly. A child
   can read as 30–50 % farther away than they are. Expect **±10–25 %** per method even when everything else is perfect.
@@ -28,7 +28,7 @@ A single camera can't measure depth ([two cameras](STEREO.md) can). With one cam
 
 When methods 1 and 2 disagree a lot, one of the assumptions above is broken. Log both and compare them.
 
-For true ranging, add a forward rangefinder (ToF/LiDAR, used automatically as the `rangefinder` cue) or [use two cameras](STEREO.md), and read there what throws them off: a camera that has turned slightly, and pictures not taken at the same moment.
+For true ranging, add a forward rangefinder (ToF/LiDAR, used automatically as the `rangefinder` cue) or use stereo.
 
 ## Angles
 
@@ -51,7 +51,7 @@ For true ranging, add a forward rangefinder (ToF/LiDAR, used automatically as th
   The Grove over USB uses clothes colour (with `--image`). On the ESP32 (no image) it can't see faces or clothes: after a loss it only takes someone back when exactly one person is in view.
 * **Follow mode searches forever** by turning on the spot while the person is lost. Set `search_yaw_dps` to 0
   to make it just hover, and keep a hand on the RC switch.
-* Follow mode keeps distance with the distance *estimate* (methods 1 + 2), which is roughly ±10–25 %, unless two cameras measure it.
+* Follow mode keeps distance with the distance *estimate* (methods 1 + 2), which is roughly ±10–25 %.
 * The fingertip target is a 2D image point: it's centred with you, it is not a 3D "look where I point".
 * **The fist is not an emergency stop.** It switches to tripod or group mode, where the drone still turns and climbs. The hand model can miss it (bad light, motion blur, a hand outside the
   picture or, beyond about 1.5 m, more than about 60 cm from your face). Use the RC mode switch when it matters.

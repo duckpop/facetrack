@@ -19,7 +19,6 @@ A Python library and ESP32 firmware that turn face and body boxes from any detec
 - Three modes: follow one person, tripod (turn and climb only) or group (centre everyone), switched with keys 1 to 3, over serial or in ROS 2
 - Distance from two independent methods: known body sizes, and the ground plane from the camera's height and tilt
 - Exact yaw and pitch angles from a camera model built from a calibration, the lens specs or just a field of view
-- Real distance from [two cameras](docs/STEREO.md) about 20 cm apart, measured instead of estimated
 - A webcam app with JSON, CSV and UDP output, a ROS 2 package and a follow mode for a Raspberry Pi on the drone
 - Firmware for a XIAO ESP32S3 that reads a Grove Vision AI V2 over I2C and sends MAVLink to ArduPilot (off by default)
 - Face recognition in follow mode, so it stays with one person even next to someone dressed the same, and takes them back after losing them ([how](#face-recognition-in-follow-mode))
@@ -48,11 +47,9 @@ I kept the core pure Python with no dependencies and no camera, window or serial
 
 **Method 2, ground plane** (`method2_ground_m`). This makes no assumption about how big the person is. It uses the camera's height above the ground and its tilt (live from the flight controller, or set with `--cam-height` / `--cam-tilt`). The ray through the person's feet hits the ground at `G = height / tan(angle below horizon)`. `ground_distance_m` is that horizontal distance, and `method2_ground_m` converts it to the camera-to-face distance so it can be compared with method 1. If the feet aren't visible, it falls back to the face ray and an assumed standing face height of 1.6 m (`ground_plane_face`), only when the camera is at least 1 m above or below face height. Method 2 is most accurate when looking down steeply, and its error grows quickly at shallow angles; the reported uncertainty accounts for that.
 
-**Method 3, two cameras** (`method3_stereo_m`, optional). With a second camera about 20 cm to the right, the distance is triangulated from how far the face shifts between the two pictures, so nothing is assumed about the person or the ground. When it can be measured it replaces methods 1 and 2 in `distance_m`. Setup, calibration and limits: [docs/STEREO.md](docs/STEREO.md).
-
 **Optional rangefinder** (`rangefinder_m`). A forward ToF or LiDAR reading is used when the target is inside its beam.
 
-`distance_m` is the best overall value: method 3 when there is one, otherwise methods 1 and 2, combined with the rangefinder, each weighted by its uncertainty. `cues` lists every individual measurement. All distances are smoothed over time per tracked person.
+`distance_m` is the best overall value: method 1, method 2 and the rangefinder, each weighted by its uncertainty. `cues` lists every individual measurement. All distances are smoothed over time per tracked person.
 
 ### Face recognition in follow mode
 
@@ -76,8 +73,6 @@ These come from the [test suite I used during development](https://github.com/du
 | ESP32 C++ core against the Python core | the same results within 0.02%, angles within 0.002° | the Python core on the same inputs |
 | Test suite (since removed from the repo, linked above) | 53 passed, 3 skipped (pymavlink and the gesture test model not installed) | 56 tests |
 | Face-width distance at 4 m when the box is 1 pixel off | −2.8% to +3.0% on a 1280×720 webcam, −9.1% to +11.1% on the Grove's 192×192 input | the two cameras against each other |
-
-**Two cameras** were tested on rendered camera pairs: within 1.0% from 2 to 8 m, where the body-size estimate was up to 18% off ([details](docs/STEREO.md#what-was-tested)). Not on real cameras yet.
 
 ![The distance error from the face-width cue when the detector's box is 1 pixel too narrow or too wide, for a 1280×720 webcam and the Grove's 192×192 model input.](docs/images/pixel-error.png)
 
@@ -124,7 +119,6 @@ facetrack-webcam --calib camera.json       # a calibration file (best)
 facetrack-webcam --persons                 # add the body detector -> body-height cue + feet for method 2
 facetrack-webcam --persons --cam-height 1.1 --cam-tilt 10   # camera on a tripod: enables method 2
 facetrack-webcam --persons --mavlink udp:127.0.0.1:14550    # live height/attitude from a drone or ArduPilot SITL
-facetrack-webcam --source 0 --right-source 1 --stereo stereo.json   # two cameras: real distance, see docs/STEREO.md
 facetrack-webcam --mode group              # aim at the middle of everyone
 facetrack-webcam --gestures                # control it with your hands, see "Hand signs" (needs mediapipe)
 facetrack-webcam --gestures --photo-dir ~/shots   # where photos and videos go (default ~/facetrack_photos)
@@ -217,10 +211,10 @@ Webcams don't report their lens FOV to the computer, so no program can read it a
 ```json
 {"t": 3.21, "n": 2, "mode": "tripod", "target": "face:1", "yaw_deg": -4.1, "pitch_deg": 7.8,
  "direction": "left 4.1°, up 7.8°",
- "distance_m": 6.02, "method1_size_m": 6.3, "method2_ground_m": 5.9, "method3_stereo_m": null,
+ "distance_m": 6.02, "method1_size_m": 6.3, "method2_ground_m": 5.9,
  "faces": [{"id": 1, "center": [512.0, 233.0], "offset_px": [-128.0, -127.0],
             "yaw_deg": -4.1, "pitch_deg": 7.8,
-            "distance_m": 6.02, "method1_size_m": 6.3, "method2_ground_m": 5.9, "method3_stereo_m": null,
+            "distance_m": 6.02, "method1_size_m": 6.3, "method2_ground_m": 5.9,
             "rangefinder_m": null, "ground_distance_m": 5.4,
             "cues": {"ipd": 6.1, "face_width": 6.5, "face_height": 6.4, "body_height": 6.2, "ground_plane": 5.9},
             "guessed": false}, ...],
@@ -245,7 +239,7 @@ Some fields appear only when they apply:
 | Flag / tool | What you get |
 |---|---|
 | `--json` | one JSON line per frame on stdout (above) |
-| `--csv run1.csv` | one row per frame: `t, n_faces, target, distance_m, method1_size_m, method2_ground_m, method3_stereo_m, ground_distance_m, yaw_deg, pitch_deg, offset_x_px, offset_y_px`, one `cue_*_m` column per cue, `cam_height_m, cam_tilt_deg`, and the command (open in Excel or plot it) |
+| `--csv run1.csv` | one row per frame: `t, n_faces, target, distance_m, method1_size_m, method2_ground_m, ground_distance_m, yaw_deg, pitch_deg, offset_x_px, offset_y_px`, one `cue_*_m` column per cue, `cam_height_m, cam_tilt_deg`, and the command (open in Excel or plot it) |
 | `--udp 127.0.0.1:5005` | the same JSON line sent over UDP to any program or ground station (`examples/udp_listen.py` is a receiver to copy) |
 | `facetrack-serial-log --port COM5 --csv flight1.csv` | logs the ESP32's USB output to the same kind of CSV, and can forward it with `--udp` |
 
