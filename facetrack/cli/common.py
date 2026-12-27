@@ -118,6 +118,7 @@ def result_json(res, cmd, gest=None) -> str:
         "distance_m": r(res.target_distance_m),
         "method1_size_m": r(res.target_distance_size_m),
         "method2_ground_m": r(res.target_distance_ground_m),
+        "method3_stereo_m": r(res.target_distance_stereo_m),
         "faces": [{
             "id": f.track_id,
             "center": [r(f.aim.center_px[0]), r(f.aim.center_px[1])],
@@ -126,6 +127,7 @@ def result_json(res, cmd, gest=None) -> str:
             "distance_m": r(f.distance_m),
             "method1_size_m": r(f.distance_size_m),
             "method2_ground_m": r(f.distance_ground_m),
+            "method3_stereo_m": r(f.distance_stereo_m),
             "rangefinder_m": r(f.distance_range_m),
             "ground_distance_m": r(f.ground_distance_m),
             "cues": {e.method: r(e.distance_m) for e in f.distances},
@@ -156,8 +158,10 @@ def result_json(res, cmd, gest=None) -> str:
 
 
 # ------------------------------------------------------------------ outputs
-CUE_FIELDS = ["face_width", "face_height", "ipd", "body_height", "ground_plane", "ground_plane_face", "rangefinder"]
-CSV_FIELDS = (["t", "n_faces", "target", "distance_m", "method1_size_m", "method2_ground_m", "ground_distance_m",
+CUE_FIELDS = ["face_width", "face_height", "ipd", "body_height", "ground_plane", "ground_plane_face", "stereo",
+              "rangefinder"]
+CSV_FIELDS = (["t", "n_faces", "target", "distance_m", "method1_size_m", "method2_ground_m", "method3_stereo_m",
+               "ground_distance_m",
                "yaw_deg", "pitch_deg", "offset_x_px", "offset_y_px"]
               + [f"cue_{c}_m" for c in CUE_FIELDS]
               + ["cam_height_m", "cam_tilt_deg", "cmd_valid", "yaw_rate_dps", "pitch_rate_dps", "forward_mps",
@@ -178,7 +182,7 @@ def csv_row(res, cmd, pose) -> list:
     def r(x):
         return "" if x is None else (round(x, 4) if isinstance(x, float) else x)
     return ([r(res.timestamp), len(res.faces), res.target_kind, r(res.target_distance_m),
-             r(res.target_distance_size_m), r(res.target_distance_ground_m),
+             r(res.target_distance_size_m), r(res.target_distance_ground_m), r(res.target_distance_stereo_m),
              r(sel.ground_distance_m if sel else None),
              r(t.yaw_deg if t else None), r(t.pitch_deg if t else None),
              r(t.offset_px[0] if t else None), r(t.offset_px[1] if t else None)]
