@@ -61,6 +61,8 @@ On Linux one webcam often takes two numbers, so the second camera may be 2 (`v4l
 size you calibrated at, or one with the same shape. For Pi cameras, facetrack locks the focus at 4 m and asks the
 system to synchronise the two, in both the calibration and the app.
 
+Hand signs work here too and are on by default (`--gestures off` turns them off). They use the left camera.
+
 ## What you get
 
 `distance_m` is the two-camera distance whenever it can be measured, and follow mode keeps its distance with it.
