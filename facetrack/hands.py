@@ -1,7 +1,7 @@
 """Hand landmarks + gesture labels with MediaPipe's Gesture Recognizer (laptop / ROS side).
 
-Install: ``pip install --no-deps mediapipe`` plus ``absl-py certifi "flatbuffers~=25.9"
-sounddevice matplotlib`` (``--no-deps`` keeps pip from replacing your OpenCV).
+Install: ``pip install -e ".[laptop]"``, then ``pip install --no-deps mediapipe`` (``--no-deps``
+keeps pip from replacing your OpenCV; the laptop extra has what mediapipe needs).
 Model: ``facetrack-download-models`` (or ``ros2 run facetrack_ros download_models``)
 saves gesture_recognizer.task to ~/.cache/facetrack/.
 """
@@ -56,11 +56,12 @@ def try_make_hands(model_path: Optional[str] = None, log=print) -> Optional[Medi
     try:
         return MediaPipeHands(model_path)
     except ImportError:
-        log("gestures off: mediapipe not installed (see docs/ROS2.md, 'Hand gestures')")
+        log("HAND SIGNS OFF: mediapipe is not installed. Run: pip install --no-deps mediapipe "
+            "(ROS 2: see docs/ROS2.md, 'Hand gestures')")
     except FileNotFoundError as e:
-        log(f"gestures off: {e}")
-    except OSError as e:
-        log(f"gestures off: mediapipe could not load ({e}); on Ubuntu: sudo apt install libegl1 libgles2")
+        log(f"HAND SIGNS OFF: {e}")
+    except (OSError, RuntimeError) as e:
+        log(f"HAND SIGNS OFF: mediapipe could not load ({e}); on Ubuntu or a Raspberry Pi: sudo apt install libegl1 libgles2")
     return None
 
 

@@ -68,11 +68,11 @@ def main(argv=None) -> int:
     ap.add_argument("--headless", action="store_true", help="no window")
     ap.add_argument("--known-distance", type=float, help="metres, for the K self-calibration key")
     ap.add_argument("--max-frames", type=int, default=0)
-    ap.add_argument("--gestures", action="store_true",
-                    help="hand gestures (needs mediapipe), held for a moment: fist = tripod mode "
-                         "(group mode with several people), thumbs up = follow me, "
-                         "two fingers = start/stop a video, open palm = photo; in tripod mode a pointing fingertip "
-                         "joins the person in the shot. follow mode: only the fist")
+    ap.add_argument("--gestures", nargs="?", choices=["on", "off"], const="off", default="on",
+                    help="turn the hand signs off: --gestures, or --gestures off.  They are on by default (needs "
+                         "mediapipe), held for a moment: fist = tripod mode (group mode with several people), "
+                         "thumbs up = follow me, two fingers = start/stop a video, open palm = photo; in tripod "
+                         "mode a pointing fingertip joins the person in the shot. follow mode: only the fist")
     ap.add_argument("--photo-dir", default="~/facetrack_photos", help="where photos and videos are saved")
     ap.add_argument("--save", help="write the annotated frame(s) here (image path, or video .mp4/.avi)")
     add_camera_args(ap)
@@ -113,10 +113,11 @@ def main(argv=None) -> int:
     ctl = AimController(control_config_from_args(a))
     face_id = FaceId(log)
     gest = None
-    if a.gestures:
+    if a.gestures == "on":
         hands = try_make_hands(log=log)
         if hands is not None:
             gest = GestureEngine(hands, a.photo_dir, log)
+            log("hand signs on (--gestures off turns them off)")
 
     n, t0, writer = 0, time.time(), None
     switched_at = 0.0
@@ -140,7 +141,8 @@ def main(argv=None) -> int:
             draw(frame, res, pipe.camera, cmd)
             if gest is not None:
                 gest.overlay(frame, gres, now)
-            draw_mode_bar(frame, pipe.cfg.mode, time.time() - switched_at)
+            draw_mode_bar(frame, pipe.cfg.mode, time.time() - switched_at,
+                          "HAND SIGNS OFF" if a.gestures == "on" and gest is None else "")
             if a.save:
                 if a.save.lower().endswith((".mp4", ".avi")):
                     if writer is None:
