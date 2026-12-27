@@ -37,9 +37,6 @@ Without a visible full body it falls back to the face ray and an assumed face
 height above the ground (1.6 m standing), which is weaker and marked
 "ground_plane_face".
 
-**Two cameras** ("stereo", optional, see stereo.py).  A real measurement: when it
-is there, methods 1 and 2 are only reported, not mixed in.
-
 **Rangefinder** (optional): a forward-facing ToF/LiDAR reading is used when the
 target is inside its beam.
 """
@@ -248,11 +245,8 @@ def fused_sigma(estimates: Sequence[DistanceEstimate]) -> Optional[float]:
 
 
 def combine(size_ests: Sequence[DistanceEstimate], ground: Optional[DistanceEstimate],
-            rangefinder: Optional[DistanceEstimate], stereo: Optional[DistanceEstimate] = None) -> Optional[float]:
-    """Best overall distance.  Measured by two cameras (+ rangefinder) if possible, otherwise estimated:
-    method 1 (all size cues as ONE estimate) + method 2 + rangefinder."""
-    if stereo is not None:
-        return fuse([e for e in (stereo, rangefinder) if e is not None])
+            rangefinder: Optional[DistanceEstimate]) -> Optional[float]:
+    """Best overall distance: method 1 (all size cues as ONE estimate) + method 2 + rangefinder."""
     parts = []
     if size_ests:
         # the size cues share one bias (how big this person really is), so don't

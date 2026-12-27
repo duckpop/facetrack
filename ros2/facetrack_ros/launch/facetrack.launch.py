@@ -1,7 +1,6 @@
 """Start facetrack in one command.
 
   ros2 launch facetrack_ros facetrack.launch.py                         # laptop webcam + live window
-  ros2 launch facetrack_ros facetrack.launch.py device:=0 right_device:=2 stereo:=/path/stereo.json   # two cameras: real distance
   ros2 launch facetrack_ros facetrack.launch.py input:=camera_node      # webcam as a separate node publishing /camera/image_raw
   ros2 launch facetrack_ros facetrack.launch.py dfov_deg:=78 persons:=true
   ros2 launch facetrack_ros facetrack.launch.py input:=grove grove_port:=/dev/ttyACM0
@@ -22,8 +21,6 @@ ARGS = {
     "fourcc": ("", "webcam pixel format: empty = try MJPG first; or MJPG / YUYV (see v4l2-ctl --list-formats-ext)"),
     "detect_width": ("640", "detector input width (smaller = faster); 0 = full resolution"),
     "device": ("0", "webcam index or /dev/videoN or a video file"),
-    "right_device": ("", "right-hand camera of a pair (device is the left one); needs stereo"),
-    "stereo": ("", "two-camera calibration JSON (facetrack-calibrate --right-source)"),
     "width": ("1280", "requested webcam width"),
     "height": ("720", "requested webcam height"),
     "image": ("/camera/image_raw", "image topic for input:=topic"),
@@ -61,7 +58,6 @@ def _nodes(context):
                          fps=float(a["fps"]), fourcc=a["fourcc"])
     mode = a["input"]
     params = dict(webcam_params,
-                  right_device=a["right_device"], stereo=a["stereo"],
                   input={"grove": "grove", "webcam": "webcam"}.get(mode, "image"),
                   show_window=a["show_window"].lower() == "true",
                   gestures=a["gestures"].lower() == "true", photo_dir=a["photo_dir"], detect_width=int(a["detect_width"]),
