@@ -19,7 +19,7 @@ from .camera import CameraModel
 from .geometry import (CameraPose, DistanceConfig, aim_at, combine, estimate_distances, fuse,
                        ground_plane_distance, rangefinder_distance)
 from .tracker import Tracker, TrackerConfig
-from .types import BBox, Detection, FaceResult, FrameResult, GroupResult, Point
+from .types import BBox, Detection, DistanceEstimate, FaceResult, FrameResult, GroupResult, Point
 
 # The three flight modes:
 #   follow  lock onto the first person seen and only ever follow them (recognised again by
@@ -43,6 +43,9 @@ def check_mode(mode: str) -> None:
 def next_mode(mode: str) -> str:
     return MODES[(MODES.index(mode) + 1) % len(MODES)]
 
+
+# (box, rough distance or None) -> distance measured with two cameras, or None (see stereo.py)
+Depth = Callable[[BBox, Optional[float]], Optional[DistanceEstimate]]
 
 # landmarks -> face signature, or None if this view can't be judged (see faceid.py)
 FaceSig = Callable[[Dict[str, Point]], Optional[tuple]]
@@ -70,6 +73,7 @@ class PipelineConfig:
     # two different people are below 0.25 about 97% of the time and below 0.40 about 99.97%.
     face_similarity: float = 0.40        # follow: this alike = the same person
     stranger_similarity: float = 0.25    # follow: less alike than this = somebody else
+    depth_hold: int = 5                  # two cameras: keep the last measurement for this many frames
     min_face_score: float = 0.5
     min_person_score: float = 0.4
     # Default camera pose for method 2 (ground plane).  Overridden per frame by
@@ -114,6 +118,11 @@ def _face_from_person(p: BBox) -> BBox:
     head_h = p.h / 7.5 if full_body else p.h / 3.5
     head_w = min(p.w, head_h * 0.8)
     return BBox.from_center(p.center[0], p.y + head_h * 0.55, head_w, head_h)
+
+
+def _torso(p: BBox) -> BBox:
+    """The part of a body box that is surely the person, not the background beside them."""
+    return BBox(p.x + 0.3 * p.w, p.y + 0.2 * p.h, 0.4 * p.w, 0.3 * p.h)
 
 
 class FaceTrackPipeline:
@@ -319,6 +328,24 @@ class FaceTrackPipeline:
         self.locked_id = person
         return f"{'fist' if action == 'fist' else 'thumbs up'}: {mode} mode"
 
+    def _best_distance(self, track, stereo: Optional[DistanceEstimate], best: Optional[float]):
+        """(two-camera distance, best distance), smoothed.  A short gap in the measurements keeps the
+        last one, so the distance doesn't jump to the rougher estimate and back."""
+        sm = self.tracker.smooth_distance
+        if stereo is not None:
+            if track.depth_age is None:      # from estimate to measurement: start afresh
+                track.distances.pop("stereo", None)
+                track.distances.pop("combined", None)
+            track.depth_age = 0
+        elif track.depth_age is not None:
+            track.depth_age += 1
+            if track.depth_age > self.cfg.depth_hold:
+                track.depth_age = None
+        if track.depth_age is None:
+            return None, sm(track, best, "combined")
+        return (sm(track, stereo.distance_m if stereo else None, "stereo"),
+                sm(track, best if stereo else None, "combined"))
+
     # ------------------------------------------------------------------ main
     def process(
         self,
@@ -328,12 +355,14 @@ class FaceTrackPipeline:
         rangefinder_m: Optional[float] = None,
         finger_px: Optional[Point] = None,
         face_sig: Optional[FaceSig] = None,
+        depth: Optional[Depth] = None,
     ) -> FrameResult:
         """pose: camera height/tilt for method 2 (else cfg.default_pose; None disables it).
         rangefinder_m: forward rangefinder reading, used when the target is inside its beam.
         finger_px: tip of a pointing finger (tripod mode only): treated like a second target
         point, so the camera centres the box around the person and the fingertip.
-        face_sig: recognises faces in this frame (follow mode only, see faceid.FaceId.on)."""
+        face_sig: recognises faces in this frame (follow mode only, see faceid.FaceId.on).
+        depth: measures distances in this frame with two cameras (see stereo.StereoDepth.on)."""
         cam, cfg = self.camera, self.cfg
         pose = pose if pose is not None else cfg.default_pose
         matched = self.tracker.update(self._candidates(detections))
@@ -349,12 +378,16 @@ class FaceTrackPipeline:
             d_size = sm(track, fuse(size_ests), "size") if size_ests else None
             d_ground = sm(track, ground_est.distance_m, "ground") if ground_est else None
             ground_m = sm(track, ground_m, "ground_h") if ground_m is not None else None
-            dist = sm(track, combine(size_ests, ground_est, range_est), "combined")
+            stereo_est = None
+            if depth is not None:
+                stereo_est = depth(_torso(cand.person) if cand.derived else cand.bbox, fuse(size_ests))
+            d_stereo, dist = self._best_distance(track, stereo_est, combine(size_ests, ground_est, range_est, stereo_est))
             faces.append(FaceResult(
                 track_id=track.id, bbox=box, score=cand.score, aim=aim,
-                distances=size_ests + [e for e in (ground_est, range_est) if e is not None],
+                distances=size_ests + [e for e in (ground_est, stereo_est, range_est) if e is not None],
                 distance_m=dist, distance_size_m=d_size, distance_ground_m=d_ground,
-                distance_range_m=range_est.distance_m if range_est else None, ground_distance_m=ground_m,
+                distance_stereo_m=d_stereo, distance_range_m=range_est.distance_m if range_est else None,
+                ground_distance_m=ground_m,
                 derived_from_person=cand.derived, person_bbox=cand.person, landmarks=cand.landmarks,
                 appearance=cand.appearance,
             ))
@@ -371,16 +404,18 @@ class FaceTrackPipeline:
         mode = cfg.mode
         finger = aim_at(cam, finger_px) if (finger_px is not None and mode == "tripod") else None
         target = tbox = sel = None
-        kind, tdist, tsize, tground, search = "none", None, None, None, 0
+        kind, tdist, tsize, tground, tstereo, search = "none", None, None, None, None, 0
         if mode == "group":
             if group is not None:
                 target, kind, tdist, tbox = group.aim, "group", group.distance_m, group.bbox
                 tsize, tground = _mean(f.distance_size_m for f in faces), _mean(f.distance_ground_m for f in faces)
+                tstereo = _mean(f.distance_stereo_m for f in faces)
         else:
             sel = self._select_follow(faces, timestamp, face_sig) if mode == "follow" else self._select_any(faces)
             if sel is not None:
                 target, kind, tbox = sel.aim, f"face:{sel.track_id}", sel.bbox
                 tdist, tsize, tground = sel.distance_m, sel.distance_size_m, sel.distance_ground_m
+                tstereo = sel.distance_stereo_m
                 if finger is not None:
                     # the fingertip counts as a second "person": centre the box around both
                     fx, fy = finger_px
@@ -390,7 +425,7 @@ class FaceTrackPipeline:
             elif mode == "follow" and self.follow_lost:
                 kind = "lost"
                 search = 1 if self._last_yaw >= 0 else -1   # turn the way they were last seen
-        self.last = FrameResult(timestamp, faces, group, target, kind, tdist, tsize, tground,
+        self.last = FrameResult(timestamp, faces, group, target, kind, tdist, tsize, tground, tstereo,
                                 finger, mode, tbox, search, sel,
                                 self.recognised_by if mode == "follow" and sel is not None else "")
         return self.last

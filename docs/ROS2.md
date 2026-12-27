@@ -56,6 +56,7 @@ Useful options (add any of them to the line above):
 | Option | What it does |
 |---|---|
 | `dfov_deg:=78` / `hfov_deg:=62` | your camera's field of view (from its spec sheet) |
+| `right_device:=2 stereo:=/path/stereo.json` | a second camera on the right, for real distance: see [STEREO.md](STEREO.md) |
 | `calib:=/path/camera.json` | a checkerboard calibration (`facetrack-calibrate`, see README), the most accurate option |
 | `device:=1` or `device:=/dev/video2` | a different camera, or `device:=clip.mp4` to test on a video (it loops) |
 | `persons:=true` | also detect bodies: adds the body-height cue and lets method 2 see the feet (**much** slower, a few fps) |
