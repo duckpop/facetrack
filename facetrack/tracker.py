@@ -20,6 +20,7 @@ class Track:
     hits: int = 1
     missed: int = 0
     distances: Dict[str, float] = field(default_factory=dict)
+    depth_age: Optional[int] = None    # frames since the two cameras last measured it
 
 
 @dataclass
