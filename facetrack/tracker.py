@@ -17,10 +17,10 @@ from .types import BBox, Detection
 class Track:
     id: int
     bbox: BBox
-    det: Detection
     hits: int = 1
     missed: int = 0
     distances: Dict[str, float] = field(default_factory=dict)
+    depth_age: Optional[int] = None    # frames since the two cameras last measured it
 
 
 @dataclass
@@ -42,8 +42,7 @@ class Tracker:
         iou = t.bbox.iou(d.bbox)
         if iou >= self.cfg.iou_match:
             return 1.0 - iou
-        (ax, ay), (bx, by) = t.bbox.center, d.bbox.center
-        jump = math.hypot(ax - bx, ay - by) / max(t.bbox.w, 1.0)
+        jump = math.dist(t.bbox.center, d.bbox.center) / max(t.bbox.w, 1.0)
         if jump <= self.cfg.center_match:
             return 1.0 + jump
         return None
@@ -66,8 +65,8 @@ class Tracker:
             a = self.cfg.smooth
             t.bbox = BBox(*(a * n + (1 - a) * o for n, o in zip(
                 (d.bbox.x, d.bbox.y, d.bbox.w, d.bbox.h), (t.bbox.x, t.bbox.y, t.bbox.w, t.bbox.h))))
-            t.det, t.hits, t.missed = d, t.hits + 1, 0
-            matched.append(t)
+            t.hits, t.missed = t.hits + 1, 0
+            matched.append((t, d))
         for tid, t in list(self.tracks.items()):
             if tid not in used_t:
                 t.missed += 1
@@ -75,13 +74,13 @@ class Tracker:
                     del self.tracks[tid]
         for i, d in enumerate(detections):
             if i not in used_d:
-                t = Track(self._next, d.bbox, d)
+                t = Track(self._next, d.bbox)
                 self._next += 1
                 self.tracks[t.id] = t
-                matched.append(t)
-        return [(t, t.det) for t in matched if t.hits >= self.cfg.min_hits]
+                matched.append((t, d))
+        return [(t, d) for t, d in matched if t.hits >= self.cfg.min_hits]
 
-    def smooth_distance(self, t: Track, d: Optional[float], key: str = "combined") -> Optional[float]:
+    def smooth_distance(self, t: Track, d: Optional[float], key: str) -> Optional[float]:
         """EMA per track and per distance kind.  None keeps the last value."""
         if d is None:
             return t.distances.get(key)

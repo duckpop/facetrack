@@ -35,7 +35,7 @@ git clone https://github.com/duckpop/facetrack.git
 cd ~/ros2_ws
 colcon build --symlink-install
 source install/setup.bash
-ros2 run facetrack_ros download_models    # YuNet face model (~230 kB, gives eye landmarks)
+ros2 run facetrack_ros download_models    # YuNet face detector (~230 kB), SFace face recognition (~37 MB), gestures (~8 MB)
 ```
 
 Each new terminal needs `source ~/ros2_ws/install/setup.bash` (or add it to `~/.bashrc` too).
@@ -56,6 +56,7 @@ Useful options (add any of them to the line above):
 | Option | What it does |
 |---|---|
 | `dfov_deg:=78` / `hfov_deg:=62` | your camera's field of view (from its spec sheet) |
+| `right_device:=2 stereo:=/path/stereo.json` | a second camera on the right, for real distance: see [STEREO.md](STEREO.md) |
 | `calib:=/path/camera.json` | a checkerboard calibration (`facetrack-calibrate`, see README), the most accurate option |
 | `device:=1` or `device:=/dev/video2` | a different camera, or `device:=clip.mp4` to test on a video (it loops) |
 | `persons:=true` | also detect bodies: adds the body-height cue and lets method 2 see the feet (**much** slower, a few fps) |
@@ -101,15 +102,14 @@ A value of `.nan` means "not available". For example, method 2 shows `.nan` unti
 | `/facetrack/distance` | `geometry_msgs/Vector3Stamped` | x best, y method 1 (body size), z method 2 (ground plane) |
 | `/facetrack/aim` | `geometry_msgs/Vector3Stamped` | x yaw deg, y pitch deg, z distance |
 | `/facetrack/cmd` | `geometry_msgs/Twist` | `angular.z` yaw rate rad/s (+ = left, ROS convention), `linear.z` climb m/s (+ = up), `linear.x` forward m/s (follow mode only), `angular.y` gimbal pitch rate (only with `vertical:=gimbal`) |
-| `/facetrack/debug_image` | `sensor_msgs/Image` | annotated frame (image input only) |
+| `/facetrack/debug_image` | `sensor_msgs/Image` | annotated frame (not with the Grove) |
 | `/camera/image_raw`, `/camera/camera_info` | | from the webcam node; `camera_info` holds the intrinsics built from your specs |
-
 | `/facetrack/finger` | `geometry_msgs/Vector3Stamped` | your fingertip (tripod + gestures): x yaw deg, y pitch deg |
 | `/facetrack/photo` | `std_msgs/String` | path of each photo taken with an open palm |
 
 Record a test run with `ros2 bag record /facetrack/result /facetrack/distance /facetrack/aim`.
 
-## Hand gestures (tripod: finger + photo, group: photo)
+## Hand gestures
 
 Install once (the `--no-deps` matters: mediapipe would otherwise pull in a second OpenCV that breaks the apt one):
 
@@ -125,10 +125,17 @@ Which ones work depends on the mode:
 * **tripod, point** with your index finger: a yellow dot sits on your fingertip, and the fingertip counts like a
   second person. The camera centres the yellow box around you **and** your finger (`"target": "face:1+finger"`).
   A finger with nobody in view does nothing. The fingertip direction is on `/facetrack/finger`.
+* **every mode, fist** held up for about 0.6 s: switches to tripod with one person in view, or to group with two or
+  more. The drone stops moving forward and back, but keeps turning and climbing.
+* **tripod and group, thumbs up**: switches to follow, locked onto the person who showed it.
+* **tripod and group, two fingers**: starts a video, and stops it the next time. The plain
+  camera picture is saved to `~/facetrack_photos/video_<date>_<time>.mp4`.
 * **tripod and group, open palm** held still for about 0.6 s (a bar fills up) takes a photo: the screen flashes and
   the plain camera frame (no boxes) is saved to `~/facetrack_photos/photo_<date>_<time>.jpg` and published on
   `/facetrack/photo`. Lower your hand before the next photo; there's a 3 s gap between photos.
-* **follow**: no gestures (the hand model isn't even run, which saves CPU on a Pi).
+* **follow**: only the fist, so nothing else you do with your hands disturbs it.
+* Hands are looked for in the whole picture and close around each person in turn, because a hand further
+  than about 1.5 m is too small for the model in the whole picture.
 * Turn off with `gestures:=false`; change the folder with `photo_dir:=/some/dir`. Gestures cost about 20–25 ms a frame.
 
 ## Changing mode while it runs

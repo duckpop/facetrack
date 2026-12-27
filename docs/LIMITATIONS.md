@@ -2,7 +2,7 @@
 
 ## Distance is an estimate, not a measurement
 
-A single camera can't measure depth. Every method assumes a body part has an *average* size:
+A single camera can't measure depth ([two cameras](STEREO.md) can). With one camera, every method assumes a body part has an *average* size:
 
 * **People differ.** Adult inter-pupillary distance ranges from about 54 to 74 mm, and face widths vary similarly. A child
   can read as 30–50 % farther away than they are. Expect **±10–25 %** per method even when everything else is perfect.
@@ -28,7 +28,7 @@ A single camera can't measure depth. Every method assumes a body part has an *av
 
 When methods 1 and 2 disagree a lot, one of the assumptions above is broken. Log both and compare them.
 
-For true ranging, add a forward rangefinder (ToF/LiDAR, used automatically as the `rangefinder` cue) or use stereo.
+For true ranging, add a forward rangefinder (ToF/LiDAR, used automatically as the `rangefinder` cue) or [use two cameras](STEREO.md), and read there what throws them off: a camera that has turned slightly, and pictures not taken at the same moment.
 
 ## Angles
 
@@ -43,19 +43,24 @@ For true ranging, add a forward rangefinder (ToF/LiDAR, used automatically as th
 ## Detection and tracking
 
 * "Group" aiming uses the middle of the box around all faces. With one person near and one far, it aims between them.
-* **Follow mode recognises its person by clothes colour only** (a hue/saturation histogram of the torso). Two
-  people in similar clothes can be confused, and very different lighting (walking from sun into shade) can make
-  it miss its person; then it keeps searching until they're recognised or you press R. On the ESP32 (no image)
-  it can't see clothes at all: after a loss it only takes someone back when exactly one person is in view.
+* **Follow mode recognises its person by face** (OpenCV's SFace), and by clothes colour only when the face can't be
+  judged: under about 21 pixels wide, in profile, or without the YuNet and SFace models. In those cases two people in
+  similar clothes can still be confused until the face is clear enough to check. Close relatives, masks, sunglasses,
+  motion blur and backlight make faces harder to tell apart. It is not a security check: a photo of you passes.
+  The face is learned at the start of each lock, kept in memory only and forgotten on R, a mode change or exit.
+  The Grove over USB uses clothes colour (with `--image`). On the ESP32 (no image) it can't see faces or clothes: after a loss it only takes someone back when exactly one person is in view.
 * **Follow mode searches forever** by turning on the spot while the person is lost. Set `search_yaw_dps` to 0
   to make it just hover, and keep a hand on the RC switch.
-* Follow mode keeps distance with the distance *estimate* (methods 1 + 2), which is roughly ±10–25 %.
+* Follow mode keeps distance with the distance *estimate* (methods 1 + 2), which is roughly ±10–25 %, unless two cameras measure it.
 * The fingertip target is a 2D image point: it's centred with you, it is not a 3D "look where I point".
+* **The fist is not an emergency stop.** It switches to tripod or group mode, where the drone still turns and climbs. The hand model can miss it (bad light, motion blur, a hand outside the
+  picture or, beyond about 1.5 m, more than about 60 cm from your face). Use the RC mode switch when it matters.
+  Gesture range was only checked with hand photos shrunk to the size they'd have at 2 to 6 m, not with a live camera.
 * Gestures run on the laptop / ROS 2 only. The Grove Vision AI V2 runs one model at a time and has no hand-landmark
   model, so the finger target can't run there. An open-palm photo is possible on the Grove in principle (SenseCraft's
   rock-paper-scissors model, "paper" = open palm, plus `AT+ACTION` with `save_jpeg()` to its TF card), but it
   replaces the face model while it runs and isn't implemented.
-* The tracker matches by box overlap and position. Two people crossing can swap IDs (follow mode's clothes check helps after a loss, not during a crossing).
+* The tracker matches by box overlap and position. Two people crossing can swap IDs (follow mode checks the face every second and lets go if it has become somebody else's).
 * `MODEL_PERSON` and body-only detections **guess** the head position from the body box (`"guessed": true` in the JSON).
 * YuNet and Haar miss faces in profile, at steep angles, in backlight or with masks. Haar and the HOG body detector
   are older and produce more false positives, and OpenCV 5 removed them (hence the `opencv-python<5` pin).
@@ -68,6 +73,8 @@ Tested during development ([56 tests, kept in the git history](https://github.co
 * Camera model maths: the FOV, sensor and pixel-pitch builders, crop/scale, and distortion inversion.
 * Angle and distance maths, using synthetic faces with known 3D positions (methods recover the truth within 2 %).
 * Pipeline behaviour: two-method distances, group box, the three flight modes (follow lock + re-acquire by clothes + search, tripod finger target, group), the slow-follow ramp, head guessed from a body box, pose keypoints.
+* Follow mode's face recognition with YuNet, on simulated scenes made from still photos of public figures (LFW dataset),
+  not on live video or a Pi. Someone else in identical clothes was followed in 1 of 48 runs (48 of 48 with clothes colour alone).
 * SSCMA JSON parsing. The format comes from Seeed's protocol doc and driver source, not from a live module.
 * The C++ firmware core against Python (same numbers), and the whole sketch running on a PC with a fake
   Grove module, including MAVLink messages decoded with pymavlink.
@@ -78,7 +85,7 @@ Tested during development ([56 tests, kept in the git history](https://github.co
 
 **Not tested here:**
 
-* A live webcam, the YuNet model (it couldn't be downloaded in the build environment), the real Grove Vision AI V2,
+* A live webcam, the real Grove Vision AI V2,
   compiling with the ESP32 toolchain, the `--mavlink` laptop link against SITL or a real FC, the ROS 2 node with a real webcam or MAVROS (it was built and run on ROS 2 Lyrical with a video file, image topic and a simulated Grove), and any flight. Expect small fixes on first contact with hardware.
 
 ## Flying safely

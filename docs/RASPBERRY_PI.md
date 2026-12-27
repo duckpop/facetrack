@@ -15,6 +15,8 @@ been run on a PC (including the exact MAVLink messages). Do the steps in order.
 
 * Raspberry Pi 5 (best) or Pi 4, 64-bit Raspberry Pi OS (Bookworm or newer).
 * A camera: the Pi camera module (`--source picam`) or any USB webcam (`--source 0`).
+* Optional: a second identical camera about 20 cm to the right, for real distance instead of an estimate. A Pi 5 has two
+  camera connectors. See [STEREO.md](STEREO.md) (`--source picam0 --right-source picam1 --stereo stereo.json`).
 * Wire the flight controller's TELEM2 port to the Pi's UART: FC TX to Pi GPIO15 (RX), FC RX to Pi GPIO14 (TX), GND
   to GND. Don't power the Pi from the TELEM port.
 * On the Pi: `sudo raspi-config` → Interface Options → Serial Port → login shell **No**, serial hardware **Yes**,
@@ -42,12 +44,19 @@ facetrack-webcam --source picam --width 640 --height 480 --dfov 66 --mode follow
 Use your camera's field of view (`--dfov`; Camera Module 3 is about 66°, wide is about 102°). You should see
 JSON lines with `"mode": "follow"`, `"target": "face:1"` and a `distance_m`. Walk out of view: the target becomes
 `"lost"` with `"search": "left"` or `"right"` and the command has `"searching": true`. Have a friend walk in while
-you're gone: it must **not** lock onto them. Walk back in: it should take you back (it remembers your clothes).
+you're gone: it must **not** lock onto them, even in similar clothes. Walk back in and face the camera: it should take
+you back, with `"recognised_by": "face"` in the JSON (`"clothes"` means it couldn't judge your face).
+
+It learns your face in the first second or so, so look at the camera when it locks on. Face recognition needs a face
+about 21 pixels wide, which is roughly 4 m away at 640×480 with a 66° camera. For longer distances use
+`--width 1280 --height 720`, which is slower.
 
 To watch from your laptop over Wi-Fi, add `--udp <laptop-ip>:5005` and on the laptop run
 `nc -ul 5005` (or read the UDP stream from your own script).
 
-Expect roughly 10–20 frames a second at 640×480 on a Pi 5 and less on a Pi 4 (estimated, not measured).
+Expect roughly 10–20 frames a second at 640×480 on a Pi 5 and less on a Pi 4 (estimated, not measured). Recognising a
+face takes [about 70 ms on a Pi 4](https://github.com/opencv/opencv_zoo/tree/main/benchmark), so it runs once a second
+while following, and on at most one face per frame while searching.
 
 ## 4. Check the commands in the simulator (SITL)
 
@@ -71,7 +80,7 @@ facetrack-webcam --source picam --width 640 --height 480 --dfov 66 --headless \
   to LOITER or another mode is your instant kill switch. Commands also stop on their own about 3 s after the Pi stops.
 * `--follow-speed` is the top speed in m/s (0.3 is a slow walk). `--accel` (default 0.5 m/s²) sets how gently it
   speeds up and slows down.
-* `--follow-distance` uses the distance estimate (±10–25 %). Leave extra room.
+* `--follow-distance` uses the distance estimate (±10–25 %) unless you have [two cameras](STEREO.md). Leave extra room.
 * `--search-yaw 0` makes it hover instead of turning when it loses you.
 * Tripod and group modes work the same way (`--mode tripod`): the drone only turns and goes up/down.
 
@@ -107,6 +116,8 @@ another program.
 Gestures need a camera image on the Pi (Pi camera or USB webcam), not the Grove: install mediapipe as in
 docs/ROS2.md ("Hand gestures"; on Raspberry Pi OS use `pip install --no-deps mediapipe ...` inside the venv), then
 `facetrack-webcam --source picam --gestures --mode tripod`. Expect a lower frame rate than a laptop.
+In follow mode add `--gestures` to switch to tripod (or group) with a fist and back to follow with thumbs up. It runs the hand model on every frame,
+so leave it out if the Pi gets too slow.
 The Grove can't do the finger target (no hand-landmark model, one model at a time). SenseCraft has a
 rock-paper-scissors gesture model for it ("paper" = open palm), but it replaces the face model while it runs.
 

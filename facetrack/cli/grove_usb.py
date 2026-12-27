@@ -26,8 +26,8 @@ from ..control import AimController
 from ..pipeline import FaceTrackPipeline
 from ..sscma import LABELS, SSCMASerial, parse_invoke
 from .common import (Outputs, add_camera_args, add_output_args, add_pipeline_args, camera_from_args,
-                     control_config_from_args, current_pose, make_flight_link, pipeline_config_from_args,
-                     run_controller)
+                     control_config_from_args, current_pose, log, make_flight_link,
+                     pipeline_config_from_args, run_controller)
 
 
 def main(argv=None) -> int:
@@ -60,7 +60,7 @@ def main(argv=None) -> int:
 
     dev = SSCMASerial(a.port, a.baud)
     dev.start(with_image=a.image or bool(a.save_frames))
-    print(f"[facetrack] Grove model coords {mw}x{mh}, HFOV {cam.hfov_deg:.1f}°", file=sys.stderr)
+    log(f"Grove model coords {mw}x{mh}, HFOV {cam.hfov_deg:.1f}°")
     t0, n = time.time(), 0
     a.json = True  # this tool always prints JSON
     outs = Outputs(a)
@@ -81,7 +81,7 @@ def main(argv=None) -> int:
                         if res_wh is None and frame is not None:
                             res_wh = (frame.shape[1], frame.shape[0])
                 if res_wh and res_wh != (pipe.camera.width, pipe.camera.height):
-                    pipe.set_camera(camera_from_args(a, *res_wh))
+                    pipe.camera = camera_from_args(a, *res_wh)
                 now = time.time() - t0
                 pose, rng = current_pose(pipe.cfg, link)
                 if frame is not None and pipe.cfg.mode == "follow":

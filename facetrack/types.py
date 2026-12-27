@@ -30,10 +30,6 @@ class BBox:
     def from_center(cls, cx: float, cy: float, w: float, h: float) -> "BBox":
         return cls(cx - w / 2.0, cy - h / 2.0, w, h)
 
-    @classmethod
-    def from_corners(cls, x1: float, y1: float, x2: float, y2: float) -> "BBox":
-        return cls(min(x1, x2), min(y1, y2), abs(x2 - x1), abs(y2 - y1))
-
     @property
     def center(self) -> Point:
         return (self.x + self.w / 2.0, self.y + self.h / 2.0)
@@ -61,15 +57,11 @@ class BBox:
         return inter / union if union > 0 else 0.0
 
     def union(self, other: "BBox") -> "BBox":
-        return BBox.from_corners(
-            min(self.x, other.x), min(self.y, other.y),
-            max(self.x2, other.x2), max(self.y2, other.y2),
-        )
+        x, y = min(self.x, other.x), min(self.y, other.y)
+        return BBox(x, y, max(self.x2, other.x2) - x, max(self.y2, other.y2) - y)
 
     def scaled(self, sx: float, sy: float) -> "BBox":
         return BBox(self.x * sx, self.y * sy, self.w * sx, self.h * sy)
-
-
 
 
 @dataclass
@@ -79,8 +71,8 @@ class Detection:
     label: "face" or "person".  A person detection may carry landmarks (e.g.
     from a pose model) from which a face is derived.
 
-    landmarks understood: left_eye, right_eye, nose, left_ear, right_ear (left/right
-    are the *person's*, but only distances between them are used).
+    landmarks understood: left_eye, right_eye, nose, left_ear, right_ear, mouth_left,
+    mouth_right (left/right are the *person's*).
     """
 
     bbox: BBox
@@ -117,14 +109,16 @@ class FaceResult:
     score: float
     aim: Aim
     distances: List[DistanceEstimate]     # every individual cue that worked
-    distance_m: Optional[float]           # best overall estimate: methods 1 + 2 (+ rangefinder) combined
+    distance_m: Optional[float]           # best overall: two cameras if they could measure it, else methods 1 + 2 (+ rangefinder)
     distance_size_m: Optional[float] = None    # METHOD 1: all body-size cues fused
     distance_ground_m: Optional[float] = None  # METHOD 2: ground-plane geometry (height + tilt)
+    distance_stereo_m: Optional[float] = None  # METHOD 3: measured with two cameras; None = couldn't
     distance_range_m: Optional[float] = None   # optional rangefinder reading, if on target
     ground_distance_m: Optional[float] = None  # horizontal distance to the person's feet (method 2)
     derived_from_person: bool = False     # True if the face box was guessed from a body box
     person_bbox: Optional[BBox] = None
     landmarks: Dict[str, Point] = field(default_factory=dict)
+    appearance: Optional[Tuple[float, ...]] = None   # clothes colours, see Detection
 
 
 @dataclass
@@ -145,8 +139,10 @@ class FrameResult:
     target_distance_m: Optional[float]
     target_distance_size_m: Optional[float] = None     # method 1 for the target
     target_distance_ground_m: Optional[float] = None   # method 2 for the target
+    target_distance_stereo_m: Optional[float] = None   # method 3 (two cameras) for the target
     finger: Optional[Aim] = None                       # tip of a pointing finger (tripod mode), if any
     mode: str = "tripod"                               # follow | tripod | group
     target_bbox: Optional[BBox] = None                 # the box being centred
     search_dir: int = 0                                # follow mode, target lost: +1 turn right, -1 left
     target_face: Optional[FaceResult] = None           # the followed person (None in group mode)
+    recognised_by: str = ""                            # follow mode, after a loss: "face" or "clothes"

@@ -65,14 +65,12 @@ def _dead(v: float, band: float) -> float:
 class AimController:
     def __init__(self, cfg: Optional[ControlConfig] = None):
         self.cfg = cfg or ControlConfig()
+        self._mode = ""
         self._prev: Optional[tuple] = None
         self._last_seen: Optional[float] = None
         self._t: Optional[float] = None
         self._fwd = 0.0
         self._climb = 0.0
-
-    def reset(self) -> None:
-        self._prev = None
 
     def _slew(self, cur: float, want: float, t: float) -> float:
         a = self.cfg.max_accel_mps2
@@ -84,10 +82,12 @@ class AimController:
     def update(self, aim: Optional[Aim], distance_m: Optional[float], t: float,
                mode: str = "tripod", search_dir: int = 0) -> Command:
         c = self.cfg
+        if mode != self._mode:   # another target: its error doesn't continue from the last one
+            self._mode, self._prev = mode, None
         if aim is None:
             lost_long = self._last_seen is None or t - self._last_seen > c.lost_timeout_s
             if lost_long:
-                self.reset()
+                self._prev = None
             if mode == "follow" and search_dir and c.search_yaw_dps > 0 and lost_long:
                 self._fwd, self._climb = self._slew(self._fwd, 0.0, t), self._slew(self._climb, 0.0, t)
                 self._t = t
