@@ -28,10 +28,11 @@ been run on a PC (including the exact MAVLink messages). Do the steps in order.
 
 ```bash
 sudo apt update
-sudo apt install -y git python3-venv python3-picamera2     # picamera2 only needed for the Pi camera module
+sudo apt install -y git python3-venv libegl1 libgles2 python3-picamera2   # picamera2: only for the Pi camera module
 git clone https://github.com/duckpop/facetrack.git && cd facetrack
 python3 -m venv --system-site-packages .venv && source .venv/bin/activate   # system packages: picamera2
 pip install -e ".[laptop,flight]"
+pip install --no-deps mediapipe      # hand signs
 facetrack-download-models
 ```
 
@@ -113,11 +114,14 @@ another program.
 
 ## Hand gestures on the Pi
 
-Gestures need a camera image on the Pi (Pi camera or USB webcam), not the Grove: install mediapipe as in
-docs/ROS2.md ("Hand gestures"; on Raspberry Pi OS use `pip install --no-deps mediapipe ...` inside the venv), then
-`facetrack-webcam --source picam --gestures --mode tripod`. Expect a lower frame rate than a laptop.
-In follow mode add `--gestures` to switch to tripod (or group) with a fist and back to follow with thumbs up. It runs the hand model on every frame,
-so leave it out if the Pi gets too slow.
+Hand signs are on by default, once mediapipe is installed (step 2). At the start it logs `hand signs on`, or
+`HAND SIGNS OFF` and why. They need a camera image on the Pi (Pi camera or USB webcam), not the Grove.
+
+* In follow mode only the fist works: it switches to tripod (or group) mode. From there a thumbs up starts following again.
+* **A thumbs up makes the drone fly forward and back after that person**, also with `--fly`. In tripod and group mode anyone in
+  view can do it. If you don't want that, add `--gestures off`.
+* The hand model runs on every frame. If the Pi gets too slow, `--gestures off` is the first thing to try.
+
 The Grove can't do the finger target (no hand-landmark model, one model at a time). SenseCraft has a
 rock-paper-scissors gesture model for it ("paper" = open palm), but it replaces the face model while it runs.
 

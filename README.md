@@ -110,6 +110,7 @@ Distance was the hard part: a face box alone is a weak cue, especially at 192×1
 ```bash
 python -m venv .venv && source .venv/bin/activate      # Windows: .venv\Scripts\activate
 pip install -e ".[laptop]"
+pip install --no-deps mediapipe    # hand signs; --no-deps stops pip from replacing your OpenCV
 facetrack-download-models          # YuNet face detector (~230 kB), SFace face recognition (~37 MB), gestures (~8 MB)
 facetrack-webcam                   # default webcam, generic 70° diagonal FOV
 ```
@@ -126,8 +127,8 @@ facetrack-webcam --persons --cam-height 1.1 --cam-tilt 10   # camera on a tripod
 facetrack-webcam --persons --mavlink udp:127.0.0.1:14550    # live height/attitude from a drone or ArduPilot SITL
 facetrack-webcam --source 0 --right-source 1 --stereo stereo.json   # two cameras: real distance, see docs/STEREO.md
 facetrack-webcam --mode group              # aim at the middle of everyone
-facetrack-webcam --gestures                # control it with your hands, see "Hand signs" (needs mediapipe)
-facetrack-webcam --gestures --photo-dir ~/shots   # where photos and videos go (default ~/facetrack_photos)
+facetrack-webcam --gestures off            # hand signs off (faster); plain --gestures does the same
+facetrack-webcam --photo-dir ~/shots   # where photos and videos go (default ~/facetrack_photos)
 facetrack-webcam --mode follow --follow-distance 5 --follow-speed 0.3   # follow one person, slowly
 facetrack-webcam --json --headless         # just print results (pipe into anything)
 facetrack-webcam --source clip.mp4 --save out.mp4
@@ -164,15 +165,7 @@ One person's fist is enough for a group, and somebody who appears for less than 
 
 > **The fist is not an emergency stop.** The drone still turns and climbs in tripod and group mode, and the hand model can miss a sign, so keep the RC switch at hand.
 
-Hand signs run in the webcam app (`--gestures`) and in ROS 2 (on by default once mediapipe is installed), not on the Grove or the ESP32. For the webcam app, install MediaPipe in the same environment. The `--no-deps` matters, because it stops pip from replacing your OpenCV:
-
-```bash
-sudo apt install libegl1 libgles2          # Ubuntu
-pip install --no-deps mediapipe
-pip install absl-py certifi "flatbuffers~=25.9" sounddevice matplotlib
-facetrack-download-models                  # includes the hand model
-facetrack-webcam --gestures
-```
+Hand signs are **on by default** in the webcam app and in ROS 2, on a laptop or a Raspberry Pi. They don't work on the Grove or the ESP32. They need MediaPipe and its model, which the [quick start](#laptop-quick-start) installs. If it says that MediaPipe could not load, run `sudo apt install libegl1 libgles2`. Without MediaPipe everything else still works, and it says `HAND SIGNS OFF` when it starts and in the window. `--gestures off`, or just `--gestures`, turns them off.
 
 For ROS 2, see [docs/ROS2.md](docs/ROS2.md#hand-gestures).
 
