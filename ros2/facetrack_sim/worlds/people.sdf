@@ -1,0 +1,63 @@
+<?xml version="1.0"?>
+<!-- An open field, the drone, and two people who walk the same 100 s round again and again.
+     Each waypoint is: time in seconds, then x (forward from the drone's start), y (left), z, roll, pitch, yaw. -->
+<sdf version="1.10">
+  <world name="people">
+    <physics name="4ms" type="ignored"><max_step_size>0.004</max_step_size><real_time_factor>1</real_time_factor></physics>
+    <plugin filename="gz-sim-physics-system" name="gz::sim::systems::Physics"/>
+    <plugin filename="gz-sim-user-commands-system" name="gz::sim::systems::UserCommands"/>
+    <plugin filename="gz-sim-scene-broadcaster-system" name="gz::sim::systems::SceneBroadcaster"/>
+    <plugin filename="gz-sim-sensors-system" name="gz::sim::systems::Sensors"><render_engine>ogre2</render_engine></plugin>
+
+    <scene><ambient>.7 .7 .7 1</ambient><background>.6 .75 .9 1</background></scene>
+    <light type="directional" name="sun">
+      <pose>0 0 10 0 0 0</pose><diffuse>.9 .9 .9 1</diffuse><direction>0.7 0.2 -0.6</direction>
+    </light>
+    <model name="ground">
+      <static>true</static>
+      <link name="link">
+        <collision name="c"><geometry><plane><normal>0 0 1</normal><size>100 100</size></plane></geometry></collision>
+        <visual name="v">
+          <geometry><plane><normal>0 0 1</normal><size>100 100</size></plane></geometry>
+          <material><ambient>.4 .5 .4 1</ambient><diffuse>.4 .5 .4 1</diffuse></material>
+        </visual>
+      </link>
+    </model>
+
+    <include><uri>model://drone</uri><pose>0 0 0.06 0 0 0</pose></include>
+
+    <!-- Green sweater: steps back, goes left, comes closer, then runs off to the right for a while (75-90 s). -->
+    <actor name="person_green">
+      <skin><filename>model://person/walk.dae</filename></skin>
+      <animation name="walk"><filename>model://person/walk.dae</filename><interpolate_x>true</interpolate_x></animation>
+      <script>
+        <trajectory id="0" type="walk">
+          <waypoint><time>0</time><pose>5 0 1 0 0 3.14</pose></waypoint>
+          <waypoint><time>5</time><pose>5 0 1 0 0 3.14</pose></waypoint>
+          <waypoint><time>20</time><pose>9 0 1 0 0 3.14</pose></waypoint>
+          <waypoint><time>25</time><pose>9 0 1 0 0 3.14</pose></waypoint>
+          <waypoint><time>45</time><pose>9 3 1 0 0 3.7</pose></waypoint>
+          <waypoint><time>65</time><pose>7 3 1 0 0 3.8</pose></waypoint>
+          <waypoint><time>75</time><pose>6 0 1 0 0 3.14</pose></waypoint>
+          <waypoint><time>79</time><pose>6 -8 1 0 0 2</pose></waypoint>
+          <waypoint><time>90</time><pose>6 -8 1 0 0 2</pose></waypoint>
+          <waypoint><time>100</time><pose>5 0 1 0 0 3.14</pose></waypoint>
+        </trajectory>
+      </script>
+    </actor>
+
+    <!-- Red sweater: stays on the right, a stranger that follow mode must not pick up. -->
+    <actor name="person_red">
+      <skin><filename>model://person/walk_red.dae</filename></skin>
+      <animation name="walk"><filename>model://person/walk_red.dae</filename><interpolate_x>true</interpolate_x></animation>
+      <script>
+        <trajectory id="0" type="walk">
+          <waypoint><time>0</time><pose>7 -2.5 1 0 0 3.14</pose></waypoint>
+          <waypoint><time>50</time><pose>7 -2 1 0 0 3.14</pose></waypoint>
+          <waypoint><time>100</time><pose>7 -2.5 1 0 0 3.14</pose></waypoint>
+        </trajectory>
+      </script>
+    </actor>
+
+  </world>
+</sdf>

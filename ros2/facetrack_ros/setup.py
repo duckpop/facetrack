@@ -18,6 +18,7 @@ setup(
     entry_points={"console_scripts": [
         "facetrack_node = facetrack_ros.node:main",
         "webcam_node = facetrack_ros.webcam_node:main",
+        "hands_node = facetrack_ros.hands_node:main",
         "download_models = facetrack.cli.download_models:main",
     ]},
 )

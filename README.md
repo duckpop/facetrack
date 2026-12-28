@@ -273,6 +273,8 @@ cd ~/ros2_ws/src && git clone https://github.com/duckpop/facetrack.git && cd .. 
 source install/setup.bash && ros2 launch facetrack_ros facetrack.launch.py
 ```
 
+**No drone needed:** `ros2/facetrack_sim` flies a simulated one in Gazebo, with walking people in front of its camera and your own hand signs at the webcam. See [docs/SIMULATOR.md](docs/SIMULATOR.md).
+
 ## Built with
 
 Python, OpenCV (YuNet, SFace), NumPy, C++ on the ESP32 (Arduino), Grove Vision AI V2 (SSCMA), MAVLink, ArduPilot, ROS 2, MediaPipe

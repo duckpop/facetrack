@@ -66,9 +66,10 @@ def try_make_hands(model_path: Optional[str] = None, log=print) -> Optional[Medi
 
 
 class GestureEngine:
-    """Hands -> gestures -> mode changes, photos and videos, for the laptop app and the ROS 2 node."""
+    """Hands -> gestures -> mode changes, photos and videos, for the laptop app and the ROS 2 node.
+    hands=None: this camera isn't searched for hands, only signs given to step() count."""
 
-    def __init__(self, hands: MediaPipeHands, photo_dir: str, log, detect_width: int = 640):
+    def __init__(self, hands: Optional[MediaPipeHands], photo_dir: str, log, detect_width: int = 640):
         self.hands = hands
         self.log = log
         self.tracker = GestureTracker()
@@ -108,14 +109,26 @@ class GestureEngine:
         self._msg_until, self._msg = t + 2.0, msg
         self.log(msg)
 
-    def step(self, img_bgr, t: float, pipe: FaceTrackPipeline) -> GestureResult:
+    def step(self, img_bgr, t: float, pipe: FaceTrackPipeline, sign: str = "") -> GestureResult:
         """Find the gestures in this frame and act on them; call it before pipe.process().
-        img_bgr is the raw frame (photos and videos are saved without any overlay)."""
+        img_bgr is the raw frame (photos and videos are saved without any overlay).
+        sign: one seen by another camera ("fist", "follow", "video", "photo").  A thumbs up from
+        there means the person being tracked, or in group mode the nearest one."""
         h, w = img_bgr.shape[:2]
-        g = self.tracker.update(self._find_hands(img_bgr, t, pipe.hand_owners()), (w, h), t,
-                                pipe.gestures_allowed())
-        if not g.active:
-            self._view += 1   # nothing here: try the next view
+        if self.hands is None:
+            g = GestureResult()
+        else:
+            g = self.tracker.update(self._find_hands(img_bgr, t, pipe.hand_owners()), (w, h), t,
+                                    pipe.gestures_allowed())
+            if not g.active:
+                self._view += 1   # nothing here: try the next view
+        if sign in pipe.gestures_allowed():
+            faces = pipe.last.faces if pipe.last else []
+            who = pipe.last.target_face if pipe.last else None
+            who = who or max(faces, key=lambda f: f.bbox.area, default=None)
+            g.fired, g.fired_px = sign, who.bbox.center if who else (w / 2, h / 2)
+        elif sign:
+            self._say(t, f"{sign}: does nothing in {pipe.cfg.mode} mode")
         msg = pipe.on_gesture(g.fired, g.fired_px)
         if msg:
             self.log(msg)
